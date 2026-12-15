@@ -1,0 +1,6 @@
+{
+  "name": "HookFlow 钩织工坊",
+  "description": "面向一体成型钩针的计算编织工坊：支持 3D 网格与图片生成钩针文字图解、圆形符号图与逐圈 3D 纱线预览，并整合 StitchFlow、AmiGo、AutoKnit 等前沿研究图谱。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
