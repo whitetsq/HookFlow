@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { ExportModal } from './components/ExportModal';
 import { ImageToCrochetStudio } from './components/ImageToCrochetStudio';
@@ -7,58 +7,328 @@ import { Studio3DWorkspace } from './components/Studio3DWorkspace';
 import {
   compileCrochetPattern,
   compileParsedMesh,
+  getMirroredStitchId,
   profileToCrossSections,
 } from './core/crochetEngine';
 import { compileMeshGeodesicReeb } from './core/geodesicReebEngine';
 import { analyzeMeshForCrochet, parseObjTriangles, parseStlTriangles } from './core/meshParser';
 import { relaxCrochetPatternPBD } from './core/pbdPhysics';
 import { buildSampleObjMesh, PRESET_MODELS, YARN_GAUGES } from './core/presets';
+import {
+  loadAutosavedProject,
+  parseProjectFile,
+  saveAutosavedProject,
+  serializeProjectFile,
+  type HookFlowProjectSnapshot,
+} from './core/projectPersistence';
 import { BENCHMARK_MESHES } from './core/sampleMeshes';
+import { BUILTIN_TAPESTRY_MOTIFS } from './core/tapestryEngine';
 import type {
   AIProfileAnalysis,
+  CraftAuditIssue,
   GrowthDirection,
   NotationStandard,
   ParsedMeshSummary,
   ProfileControlPoint,
+  RoundJoinMode,
+  StitchAnchor,
   StitchHeightOp,
+  TapestryPattern,
   YarnGauge,
 } from './core/types';
 
 type ActiveTab = 'studio3d' | 'image' | 'research';
 
+function buildBenchmarkMeshSummary(benchmarkId: string): ParsedMeshSummary | null {
+  const bm = BENCHMARK_MESHES.find((b) => b.id === benchmarkId);
+  if (!bm) return null;
+  try {
+    const objText = bm.buildObj();
+    const { vertices, triangles } = parseObjTriangles(objText);
+    return analyzeMeshForCrochet(
+      bm.filename,
+      'obj',
+      vertices,
+      triangles,
+      bm.heightCm,
+      bm.defaultColor,
+    );
+  } catch {
+    return null;
+  }
+}
+
+function getDefaultSnapshot(): HookFlowProjectSnapshot {
+  const first = PRESET_MODELS[0];
+  return {
+    sourceKind: 'preset',
+    selectedPresetId: first.id,
+    selectedBenchmarkId: null,
+    editableProfile: first.profile.map((p) => ({ ...p })),
+    customTitle: first.name,
+    customSubtitle: `${first.englishName} · ${first.category}`,
+    openTop: Boolean(first.openTop),
+    meshColor: '#3B5582',
+    gaugeId: YARN_GAUGES[1].id,
+    heightCm: first.heightCm,
+    staggered: true,
+    direction: 'bottom-up',
+    roundJoinMode: 'spiral',
+    notation: 'cn',
+    carrierOverrides: {},
+    stitchOverrides: {},
+    anchorOverrides: {},
+  };
+}
+
+function cloneSnapshot(s: HookFlowProjectSnapshot): HookFlowProjectSnapshot {
+  return {
+    ...s,
+    editableProfile: s.editableProfile.map((p) => ({ ...p })),
+    carrierOverrides: { ...s.carrierOverrides },
+    stitchOverrides: { ...s.stitchOverrides },
+    anchorOverrides: { ...(s.anchorOverrides ?? {}) },
+  };
+}
+
 export default function App() {
+  const initialBootstrap = useMemo(() => {
+    const saved = typeof window !== 'undefined' ? loadAutosavedProject() : null;
+    if (!saved) {
+      return { snap: getDefaultSnapshot(), mesh: null as ParsedMeshSummary | null };
+    }
+    if (saved.sourceKind === 'mesh') {
+      if (saved.selectedBenchmarkId) {
+        const rehydrated = buildBenchmarkMeshSummary(saved.selectedBenchmarkId);
+        if (rehydrated) {
+          return { snap: saved, mesh: rehydrated };
+        }
+      }
+      // Uploaded local mesh geometry isn't persisted in localStorage; fall back cleanly to preset
+      return {
+        snap: { ...saved, sourceKind: 'preset' as const, selectedBenchmarkId: null },
+        mesh: null as ParsedMeshSummary | null,
+      };
+    }
+    return { snap: saved, mesh: null as ParsedMeshSummary | null };
+  }, []);
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('studio3d');
   const [exportOpen, setExportOpen] = useState(false);
 
-  // Core 3D crochet pattern state
-  const [sourceKind, setSourceKind] = useState<'preset' | 'mesh' | 'ai'>('preset');
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_MODELS[0].id);
-  const [editableProfile, setEditableProfile] = useState<ProfileControlPoint[]>(
-    PRESET_MODELS[0].profile,
+  // Active Tapestry Pattern (synced with ImageToCrochetStudio so top-right Export works contextually)
+  const [tapestryPattern, setTapestryPattern] = useState<TapestryPattern>(
+    BUILTIN_TAPESTRY_MOTIFS[0].pattern,
   );
-  const [customTitle, setCustomTitle] = useState<string>(PRESET_MODELS[0].name);
-  const [customSubtitle, setCustomSubtitle] = useState<string>(
-    `${PRESET_MODELS[0].englishName} · ${PRESET_MODELS[0].category}`,
-  );
-  const [openTop, setOpenTop] = useState<boolean>(Boolean(PRESET_MODELS[0].openTop));
 
-  const [parsedMesh, setParsedMesh] = useState<ParsedMeshSummary | null>(null);
-  const [meshColor, setMeshColor] = useState<string>('#3B5582');
+  // Core 3D crochet pattern state
+  const [sourceKind, setSourceKind] = useState<'preset' | 'mesh' | 'ai'>(
+    initialBootstrap.snap.sourceKind,
+  );
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(
+    initialBootstrap.snap.selectedPresetId,
+  );
+  const [editableProfile, setEditableProfile] = useState<ProfileControlPoint[]>(
+    initialBootstrap.snap.editableProfile,
+  );
+  const [customTitle, setCustomTitle] = useState<string>(initialBootstrap.snap.customTitle);
+  const [customSubtitle, setCustomSubtitle] = useState<string>(
+    initialBootstrap.snap.customSubtitle,
+  );
+  const [openTop, setOpenTop] = useState<boolean>(initialBootstrap.snap.openTop);
+
+  const [parsedMesh, setParsedMesh] = useState<ParsedMeshSummary | null>(initialBootstrap.mesh);
+  const [meshColor, setMeshColor] = useState<string>(initialBootstrap.snap.meshColor);
   const [meshError, setMeshError] = useState<string | null>(null);
 
-  const [gauge, setGauge] = useState<YarnGauge>(YARN_GAUGES[1]);
-  const [heightCm, setHeightCm] = useState<number>(PRESET_MODELS[0].heightCm);
-  const [staggered, setStaggered] = useState<boolean>(true);
-  const [direction, setDirection] = useState<GrowthDirection>('bottom-up');
-  const [notation, setNotation] = useState<NotationStandard>('cn');
-  const [carrierOverrides, setCarrierOverrides] = useState<Record<number, string>>({});
-  const [stitchOverrides, setStitchOverrides] = useState<Record<number, StitchHeightOp>>({});
+  const [gauge, setGauge] = useState<YarnGauge>(
+    () => YARN_GAUGES.find((g) => g.id === initialBootstrap.snap.gaugeId) ?? YARN_GAUGES[1],
+  );
+  const [heightCm, setHeightCm] = useState<number>(initialBootstrap.snap.heightCm);
+  const [staggered, setStaggered] = useState<boolean>(initialBootstrap.snap.staggered);
+  const [direction, setDirection] = useState<GrowthDirection>(initialBootstrap.snap.direction);
+  const [roundJoinMode, setRoundJoinMode] = useState<RoundJoinMode>(
+    initialBootstrap.snap.roundJoinMode ?? 'spiral',
+  );
+  const [notation, setNotation] = useState<NotationStandard>(initialBootstrap.snap.notation);
+  const [carrierOverrides, setCarrierOverrides] = useState<Record<number, string>>(
+    initialBootstrap.snap.carrierOverrides,
+  );
+  const [stitchOverrides, setStitchOverrides] = useState<Record<number, StitchHeightOp>>(
+    initialBootstrap.snap.stitchOverrides,
+  );
+  const [anchorOverrides, setAnchorOverrides] = useState<Record<number, StitchAnchor>>(
+    initialBootstrap.snap.anchorOverrides ?? {},
+  );
   const [physicsRelaxed, setPhysicsRelaxed] = useState<boolean>(false);
-  const [selectedBenchmarkId, setSelectedBenchmarkId] = useState<string | null>(null);
+  const [selectedBenchmarkId, setSelectedBenchmarkId] = useState<string | null>(
+    initialBootstrap.snap.selectedBenchmarkId,
+  );
 
-  const resetOverrides = () => {
+  // Undo / Redo history & user notices
+  const [undoStack, setUndoStack] = useState<HookFlowProjectSnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<HookFlowProjectSnapshot[]>([]);
+  const [workspaceNotice, setWorkspaceNotice] = useState<{
+    kind: 'info' | 'warning' | 'error';
+    text: string;
+    canUndoAction?: boolean;
+  } | null>(null);
+
+  const currentSnapshot = useMemo<HookFlowProjectSnapshot>(
+    () => ({
+      sourceKind,
+      selectedPresetId,
+      selectedBenchmarkId,
+      editableProfile,
+      customTitle,
+      customSubtitle,
+      openTop,
+      meshColor,
+      gaugeId: gauge.id,
+      heightCm,
+      staggered,
+      direction,
+      roundJoinMode,
+      notation,
+      carrierOverrides,
+      stitchOverrides,
+      anchorOverrides,
+    }),
+    [
+      sourceKind,
+      selectedPresetId,
+      selectedBenchmarkId,
+      editableProfile,
+      customTitle,
+      customSubtitle,
+      openTop,
+      meshColor,
+      gauge.id,
+      heightCm,
+      staggered,
+      direction,
+      roundJoinMode,
+      notation,
+      carrierOverrides,
+      stitchOverrides,
+      anchorOverrides,
+    ],
+  );
+
+  const snapshotRef = useRef<HookFlowProjectSnapshot>(currentSnapshot);
+  snapshotRef.current = currentSnapshot;
+
+  // Debounced localStorage autosave
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveAutosavedProject(currentSnapshot);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [currentSnapshot]);
+
+  const pushUndoSnapshot = useCallback((snap?: HookFlowProjectSnapshot) => {
+    const entry = cloneSnapshot(snap ?? snapshotRef.current);
+    setUndoStack((prev) => [...prev.slice(-39), entry]);
+    setRedoStack([]);
+  }, []);
+
+  const applySnapshot = useCallback((snap: HookFlowProjectSnapshot) => {
+    const clean = cloneSnapshot(snap);
+    if (clean.sourceKind === 'mesh' && clean.selectedBenchmarkId) {
+      const rehydrated = buildBenchmarkMeshSummary(clean.selectedBenchmarkId);
+      if (rehydrated) {
+        setParsedMesh(rehydrated);
+      }
+    }
+    setSourceKind(clean.sourceKind);
+    setSelectedPresetId(clean.selectedPresetId);
+    setSelectedBenchmarkId(clean.selectedBenchmarkId);
+    setEditableProfile(clean.editableProfile);
+    setCustomTitle(clean.customTitle);
+    setCustomSubtitle(clean.customSubtitle);
+    setOpenTop(clean.openTop);
+    setMeshColor(clean.meshColor);
+    const nextGauge = YARN_GAUGES.find((g) => g.id === clean.gaugeId) ?? YARN_GAUGES[1];
+    setGauge(nextGauge);
+    setHeightCm(clean.heightCm);
+    setStaggered(clean.staggered);
+    setDirection(clean.direction);
+    setRoundJoinMode(clean.roundJoinMode ?? 'spiral');
+    setNotation(clean.notation);
+    setCarrierOverrides(clean.carrierOverrides);
+    setStitchOverrides(clean.stitchOverrides);
+    setAnchorOverrides(clean.anchorOverrides ?? {});
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const previous = prev[prev.length - 1];
+      setRedoStack((r) => [...r.slice(-39), cloneSnapshot(snapshotRef.current)]);
+      applySnapshot(previous);
+      setWorkspaceNotice(null);
+      return prev.slice(0, -1);
+    });
+  }, [applySnapshot]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[prev.length - 1];
+      setUndoStack((u) => [...u.slice(-39), cloneSnapshot(snapshotRef.current)]);
+      applySnapshot(next);
+      setWorkspaceNotice(null);
+      return prev.slice(0, -1);
+    });
+  }, [applySnapshot]);
+
+  // Global keyboard shortcuts: Ctrl/Cmd+Z (Undo) & Ctrl/Cmd+Y / Ctrl+Shift+Z (Redo)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          (target.tagName === 'INPUT' &&
+            !['range', 'checkbox', 'radio', 'button'].includes((target as HTMLInputElement).type)))
+      ) {
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
+
+  const countActiveOverrides = () =>
+    Object.keys(snapshotRef.current.carrierOverrides).length +
+    Object.keys(snapshotRef.current.stitchOverrides).length +
+    Object.keys(snapshotRef.current.anchorOverrides ?? {}).length;
+
+  const resetOverridesWithNotice = (reasonLabel?: string) => {
+    const existing = countActiveOverrides();
     setCarrierOverrides({});
     setStitchOverrides({});
+    setAnchorOverrides({});
+    if (existing > 0 && reasonLabel) {
+      setWorkspaceNotice({
+        kind: 'warning',
+        text: `${reasonLabel}已自动清空 ${existing} 处单针/入针修改，可点击撤销或按 Ctrl+Z 恢复。`,
+        canUndoAction: true,
+      });
+    } else {
+      setWorkspaceNotice(null);
+    }
   };
 
   // Compile pattern reactively via pure engine (geodesic Reeb Graph for real 3D meshes!)
@@ -74,6 +344,8 @@ export default function App() {
         openTop,
         carrierOverrides,
         stitchOverrides,
+        roundJoinMode,
+        anchorOverrides,
       );
       if (reebResult) return reebResult;
       return compileParsedMesh(
@@ -86,11 +358,12 @@ export default function App() {
         openTop,
         carrierOverrides,
         stitchOverrides,
+        roundJoinMode,
+        anchorOverrides,
       );
     }
-    const presetMatch = sourceKind === 'preset'
-      ? PRESET_MODELS.find((p) => p.id === selectedPresetId)
-      : undefined;
+    const presetMatch =
+      sourceKind === 'preset' ? PRESET_MODELS.find((p) => p.id === selectedPresetId) : undefined;
     const sections = profileToCrossSections(editableProfile, heightCm, 84);
     return compileCrochetPattern({
       title: presetMatch ? presetMatch.name : customTitle,
@@ -100,10 +373,12 @@ export default function App() {
       gauge,
       staggered,
       direction,
+      roundJoinMode,
       openTop,
       accents: presetMatch ? presetMatch.accents : [],
       carrierOverrides,
       stitchOverrides,
+      anchorOverrides,
     });
   }, [
     sourceKind,
@@ -116,10 +391,12 @@ export default function App() {
     heightCm,
     staggered,
     direction,
+    roundJoinMode,
     meshColor,
     openTop,
     carrierOverrides,
     stitchOverrides,
+    anchorOverrides,
   ]);
 
   const pbdSimulation = useMemo(
@@ -133,17 +410,17 @@ export default function App() {
   const handleSelectPreset = (presetId: string) => {
     const preset = PRESET_MODELS.find((p) => p.id === presetId);
     if (!preset) return;
+    pushUndoSnapshot();
     setSourceKind('preset');
     setSelectedPresetId(preset.id);
     setSelectedBenchmarkId(null);
-    setEditableProfile(preset.profile);
+    setEditableProfile(preset.profile.map((p) => ({ ...p })));
     setCustomTitle(preset.name);
     setCustomSubtitle(`${preset.englishName} · ${preset.category}`);
     setHeightCm(preset.heightCm);
     setOpenTop(Boolean(preset.openTop));
     setMeshError(null);
-    resetOverrides();
-    // Reset scrubber to full view so newly chosen preset is fully visible
+    resetOverridesWithNotice('切换模型');
     setActiveRound(999);
   };
 
@@ -155,17 +432,21 @@ export default function App() {
         const text = await file.text();
         const { vertices, triangles } = parseObjTriangles(text);
         const summary = analyzeMeshForCrochet(file.name, 'obj', vertices, triangles, heightCm, meshColor);
+        pushUndoSnapshot();
         setParsedMesh(summary);
         setSourceKind('mesh');
-        resetOverrides();
+        setSelectedBenchmarkId(null);
+        resetOverridesWithNotice('导入网格');
         setActiveRound(999);
       } else if (lower.endsWith('.stl')) {
         const buffer = await file.arrayBuffer();
         const { vertices, triangles } = parseStlTriangles(buffer);
         const summary = analyzeMeshForCrochet(file.name, 'stl', vertices, triangles, heightCm, meshColor);
+        pushUndoSnapshot();
         setParsedMesh(summary);
         setSourceKind('mesh');
-        resetOverrides();
+        setSelectedBenchmarkId(null);
+        resetOverridesWithNotice('导入网格');
         setActiveRound(999);
       } else {
         setMeshError('暂仅支持 .obj 或 .stl 三角网格文件。');
@@ -179,28 +460,20 @@ export default function App() {
     const bm = BENCHMARK_MESHES.find((b) => b.id === benchmarkId);
     if (!bm) return;
     setMeshError(null);
-    try {
-      const objText = bm.buildObj();
-      const { vertices, triangles } = parseObjTriangles(objText);
-      const summary = analyzeMeshForCrochet(
-        bm.filename,
-        'obj',
-        vertices,
-        triangles,
-        bm.heightCm,
-        bm.defaultColor,
-      );
-      setParsedMesh(summary);
-      setMeshColor(bm.defaultColor);
-      setHeightCm(bm.heightCm);
-      setOpenTop(bm.openTop);
-      setSourceKind('mesh');
-      setSelectedBenchmarkId(bm.id);
-      resetOverrides();
-      setActiveRound(999);
-    } catch (err) {
-      setMeshError(err instanceof Error ? err.message : '加载分叉测试网格失败。');
+    const summary = buildBenchmarkMeshSummary(benchmarkId);
+    if (!summary) {
+      setMeshError('加载 3D 示例模型失败。');
+      return;
     }
+    pushUndoSnapshot();
+    setParsedMesh(summary);
+    setMeshColor(bm.defaultColor);
+    setHeightCm(bm.heightCm);
+    setOpenTop(bm.openTop);
+    setSourceKind('mesh');
+    setSelectedBenchmarkId(bm.id);
+    resetOverridesWithNotice('切换 3D 模型');
+    setActiveRound(999);
   };
 
   const handleLoadSampleObj = () => {
@@ -215,43 +488,181 @@ export default function App() {
       14,
       meshColor,
     );
+    pushUndoSnapshot();
     setParsedMesh(summary);
     setHeightCm(14);
     setOpenTop(true);
     setSourceKind('mesh');
     setSelectedBenchmarkId(null);
-    resetOverrides();
+    resetOverridesWithNotice('加载示例网格');
     setActiveRound(999);
   };
 
   const handleApplyAIProfile = (analysis: AIProfileAnalysis) => {
+    pushUndoSnapshot();
     setSourceKind('ai');
     setEditableProfile(analysis.profile);
     setCustomTitle(analysis.title);
     setCustomSubtitle(`AI 图片解构 · ${analysis.difficulty}`);
     setHeightCm(analysis.heightCm);
     setOpenTop(analysis.openTop);
-    resetOverrides();
+    resetOverridesWithNotice();
     setActiveRound(999);
     setActiveTab('studio3d');
   };
 
-  const handleSetLoopColor = (loopId: number, hex: string | null) => {
+  const resolveLoopTargets = (loopId: number, mirror?: boolean): number[] => {
+    if (!mirror) return [loopId];
+    for (const rd of pattern.rounds) {
+      if (rd.stitches.some((s) => s.id === loopId)) {
+        const mirrored = getMirroredStitchId(rd, loopId);
+        return mirrored !== null && mirrored !== loopId ? [loopId, mirrored] : [loopId];
+      }
+    }
+    return [loopId];
+  };
+
+  const handleSetLoopColor = (loopId: number, hex: string | null, mirror?: boolean) => {
+    pushUndoSnapshot();
+    setWorkspaceNotice(null);
+    const targets = resolveLoopTargets(loopId, mirror);
     setCarrierOverrides((prev) => {
       const next = { ...prev };
-      if (hex === null) delete next[loopId];
-      else next[loopId] = hex;
+      for (const id of targets) {
+        if (hex === null) delete next[id];
+        else next[id] = hex;
+      }
       return next;
     });
   };
 
-  const handleSetLoopHeightOp = (loopId: number, op: StitchHeightOp) => {
+  const handleSetLoopHeightOp = (loopId: number, op: StitchHeightOp, mirror?: boolean) => {
+    pushUndoSnapshot();
+    setWorkspaceNotice(null);
+    const targets = resolveLoopTargets(loopId, mirror);
     setStitchOverrides((prev) => {
       const next = { ...prev };
-      if (op === 'sc') delete next[loopId];
-      else next[loopId] = op;
+      for (const id of targets) {
+        if (op === 'sc') delete next[id];
+        else next[id] = op;
+      }
       return next;
     });
+  };
+
+  const handleSetLoopAnchor = (loopId: number, anchor: StitchAnchor, mirror?: boolean) => {
+    pushUndoSnapshot();
+    setWorkspaceNotice(null);
+    const targets = resolveLoopTargets(loopId, mirror);
+    setAnchorOverrides((prev) => {
+      const next = { ...prev };
+      for (const id of targets) {
+        if (anchor === 'both') delete next[id];
+        else next[id] = anchor;
+      }
+      return next;
+    });
+  };
+
+  const handleBatchRoundColor = (roundNumber: number, hex: string | null) => {
+    const rd = pattern.rounds.find((r) => r.roundNumber === roundNumber);
+    if (!rd) return;
+    pushUndoSnapshot();
+    setWorkspaceNotice(null);
+    setCarrierOverrides((prev) => {
+      const next = { ...prev };
+      for (const st of rd.stitches) {
+        if (hex === null) delete next[st.id];
+        else next[st.id] = hex;
+      }
+      return next;
+    });
+  };
+
+  const handleBatchRoundHeightOp = (roundNumber: number, op: StitchHeightOp) => {
+    const rd = pattern.rounds.find((r) => r.roundNumber === roundNumber);
+    if (!rd) return;
+    pushUndoSnapshot();
+    setWorkspaceNotice(null);
+    setStitchOverrides((prev) => {
+      const next = { ...prev };
+      for (const st of rd.stitches) {
+        if (op === 'sc') delete next[st.id];
+        else next[st.id] = op;
+      }
+      return next;
+    });
+  };
+
+  const handleBatchRoundAnchor = (roundNumber: number, anchor: StitchAnchor) => {
+    const rd = pattern.rounds.find((r) => r.roundNumber === roundNumber);
+    if (!rd) return;
+    pushUndoSnapshot();
+    setWorkspaceNotice(null);
+    setAnchorOverrides((prev) => {
+      const next = { ...prev };
+      for (const st of rd.stitches) {
+        if (anchor === 'both') delete next[st.id];
+        else next[st.id] = anchor;
+      }
+      return next;
+    });
+  };
+
+  const handleApplyCraftQuickFix = (issue: CraftAuditIssue) => {
+    if (issue.quickFixKind === 'apply_blo_round' && issue.quickFixRound) {
+      handleBatchRoundAnchor(issue.quickFixRound, 'BLO');
+      setActiveRound(issue.quickFixRound);
+      setWorkspaceNotice({
+        kind: 'info',
+        text: `已将第 R${issue.quickFixRound} 圈整圈设为 BLO 后半针折边，可按 Ctrl+Z 撤销。`,
+        canUndoAction: true,
+      });
+    } else if (issue.quickFixKind === 'switch_joined_rounds') {
+      pushUndoSnapshot();
+      setRoundJoinMode('joined');
+      setWorkspaceNotice({
+        kind: 'info',
+        text: '已切换为「引拔立起」圈接方式，条纹换色台阶已对齐，可按 Ctrl+Z 撤销。',
+        canUndoAction: true,
+      });
+    }
+  };
+
+  const handleSaveProjectFile = () => {
+    const content = serializeProjectFile(snapshotRef.current);
+    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${pattern.title}.hookflow`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setWorkspaceNotice({
+      kind: 'info',
+      text: `已保存工程文件「${pattern.title}.hookflow」。`,
+    });
+  };
+
+  const handleOpenProjectFile = async (file: File) => {
+    try {
+      const raw = await file.text();
+      const loaded = parseProjectFile(raw);
+      pushUndoSnapshot();
+      applySnapshot(loaded);
+      setActiveRound(999);
+      setWorkspaceNotice({
+        kind: 'info',
+        text: `已恢复工程「${loaded.customTitle}」。`,
+      });
+    } catch (err) {
+      setWorkspaceNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : '无法读取该工程文件。',
+      });
+    }
   };
 
   return (
@@ -324,7 +735,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* Compact mobile navigation row (stays well below 15% mobile viewport cap) */}
+        {/* Compact mobile navigation row */}
         <nav
           aria-label="移动端导航"
           className="md:hidden flex items-center justify-around border-t border-[#EFEFEA] bg-white px-2 h-10 text-xs font-medium"
@@ -366,40 +777,59 @@ export default function App() {
             selectedPresetId={selectedPresetId}
             onSelectPreset={handleSelectPreset}
             editableProfile={editableProfile}
-            onChangeProfile={setEditableProfile}
+            onChangeProfile={(nextProfile) => {
+              pushUndoSnapshot();
+              setEditableProfile(nextProfile);
+            }}
             openTop={openTop}
-            onToggleOpenTop={() => setOpenTop((v) => !v)}
+            onToggleOpenTop={() => {
+              pushUndoSnapshot();
+              setOpenTop((v) => !v);
+              resetOverridesWithNotice('切换顶部开口模式');
+            }}
             parsedMesh={parsedMesh}
             selectedBenchmarkId={selectedBenchmarkId}
             onLoadBenchmarkMesh={handleLoadBenchmarkMesh}
             meshColor={meshColor}
-            onMeshColorChange={setMeshColor}
+            onMeshColorChange={(hex) => {
+              pushUndoSnapshot();
+              setMeshColor(hex);
+            }}
             onUploadMeshFile={(file) => {
-              setSelectedBenchmarkId(null);
               void handleUploadMeshFile(file);
             }}
             onLoadSampleObj={handleLoadSampleObj}
             meshError={meshError}
             gauge={gauge}
             onSelectGauge={(g) => {
+              pushUndoSnapshot();
               setGauge(g);
-              resetOverrides();
+              resetOverridesWithNotice('调整钩针线材密度');
               setActiveRound(999);
             }}
             heightCm={heightCm}
             onHeightChange={(cm) => {
+              pushUndoSnapshot();
               setHeightCm(cm);
-              resetOverrides();
+              resetOverridesWithNotice('调整成品高度');
             }}
             staggered={staggered}
             onToggleStaggered={() => {
+              pushUndoSnapshot();
               setStaggered((v) => !v);
-              resetOverrides();
+              resetOverridesWithNotice('切换错位加减针');
             }}
             direction={direction}
             onDirectionChange={(dir) => {
+              pushUndoSnapshot();
               setDirection(dir);
-              resetOverrides();
+              resetOverridesWithNotice('切换钩织方向');
+            }}
+            roundJoinMode={roundJoinMode}
+            onRoundJoinModeChange={(mode) => {
+              pushUndoSnapshot();
+              setRoundJoinMode(mode);
+              setWorkspaceNotice(null);
             }}
             notation={notation}
             onNotationChange={setNotation}
@@ -411,15 +841,36 @@ export default function App() {
             onActiveRoundChange={setActiveRound}
             carrierOverrides={carrierOverrides}
             stitchOverrides={stitchOverrides}
+            anchorOverrides={anchorOverrides}
             onSetLoopColor={handleSetLoopColor}
             onSetLoopHeightOp={handleSetLoopHeightOp}
-            onClearAllOverrides={resetOverrides}
+            onSetLoopAnchor={handleSetLoopAnchor}
+            onBatchRoundColor={handleBatchRoundColor}
+            onBatchRoundHeightOp={handleBatchRoundHeightOp}
+            onBatchRoundAnchor={handleBatchRoundAnchor}
+            onApplyCraftQuickFix={handleApplyCraftQuickFix}
+            onClearAllOverrides={() => {
+              pushUndoSnapshot();
+              resetOverridesWithNotice('清空针目修改');
+            }}
+            canUndo={undoStack.length > 0}
+            canRedo={redoStack.length > 0}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onSaveProjectFile={handleSaveProjectFile}
+            onOpenProjectFile={(file) => {
+              void handleOpenProjectFile(file);
+            }}
+            workspaceNotice={workspaceNotice}
+            onDismissNotice={() => setWorkspaceNotice(null)}
           />
         )}
 
         {activeTab === 'image' && (
           <ImageToCrochetStudio
             notation={notation}
+            tapestryPattern={tapestryPattern}
+            onTapestryPatternChange={setTapestryPattern}
             onApplyAIProfileTo3D={handleApplyAIProfile}
           />
         )}
@@ -432,8 +883,11 @@ export default function App() {
       <ExportModal
         open={exportOpen}
         onClose={() => setExportOpen(false)}
+        activeWorkspace={activeTab === 'image' ? 'image' : 'studio3d'}
         pattern={pattern}
+        tapestryPattern={tapestryPattern}
         notation={notation}
+        onSaveProjectFile={handleSaveProjectFile}
       />
     </div>
   );

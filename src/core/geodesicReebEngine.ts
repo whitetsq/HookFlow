@@ -1,5 +1,6 @@
+import { auditCrochetCraft } from './craftAudit';
 import {
-  formatRoundNotation,
+  formatRoundFromStitches,
   scheduleRoundOperations,
   validateCrochetGraph,
 } from './crochetEngine';
@@ -11,6 +12,7 @@ import type {
   LoopEdge,
   ParsedMeshSummary,
   ReebBranchSummary,
+  RoundJoinMode,
   StitchAnchor,
   StitchHeightOp,
   StitchKind,
@@ -593,6 +595,8 @@ export function compileMeshGeodesicReeb(
   openTop: boolean,
   carrierOverrides: Record<number, string> = {},
   stitchOverrides: Record<number, StitchHeightOp> = {},
+  roundJoinMode: RoundJoinMode = 'spiral',
+  anchorOverrides: Record<number, StitchAnchor> = {},
 ): CrochetPatternResult | null {
   if (!parsed.normalizedVertices || !parsed.triangles || parsed.triangles.length < 12) {
     return null;
@@ -685,6 +689,127 @@ export function compileMeshGeodesicReeb(
       }
       if (bestC >= 0 && bestD <= linkThreshold) {
         addLink(prevLoops[pi], currLoops[bestC]);
+      }
+    }
+  }
+
+  // 1b. Reeb Graph Persistence Pruning:
+  // Remove transient low-persistence saddle bubbles (chains of <= 3 levels that split from a parent
+  // and immediately re-merge into a descendant while carrying < 28% of the sibling contour perimeter)
+  // as well as 1-level micro-stubs/seeds at rims or smooth SDF junctions.
+  const removeLoopIds = (idsToRemove: Set<number>) => {
+    for (const remId of idsToRemove) {
+      const rem = loopById.get(remId);
+      if (!rem) continue;
+      for (const pid of rem.parentLoopIds) {
+        const p = loopById.get(pid);
+        if (p) p.childLoopIds = p.childLoopIds.filter((id) => id !== remId);
+      }
+      for (const cid of rem.childLoopIds) {
+        const c = loopById.get(cid);
+        if (c) c.parentLoopIds = c.parentLoopIds.filter((id) => id !== remId);
+      }
+      loopById.delete(remId);
+    }
+    for (let k = 0; k < levels.length; k++) {
+      levels[k] = levels[k].filter((l) => !idsToRemove.has(l.id));
+    }
+  };
+
+  let prunedAny = true;
+  let prunePass = 0;
+  while (prunedAny && prunePass < 6) {
+    prunedAny = false;
+    prunePass++;
+
+    // Pass A: Multi-level low-persistence split->merge bubble chains (up to 3 levels)
+    const bubbleRemove = new Set<number>();
+    for (let k = 0; k < levels.length; k++) {
+      const lv = levels[k];
+      if (lv.length <= 1) continue;
+      const maxPerimAtStart = Math.max(...lv.map((l) => l.perimeterNorm));
+
+      for (const startLoop of lv) {
+        if (bubbleRemove.has(startLoop.id)) continue;
+        if (startLoop.parentLoopIds.length !== 1) continue;
+        const parent = loopById.get(startLoop.parentLoopIds[0]);
+        if (!parent || parent.childLoopIds.length <= 1) continue;
+        if (startLoop.perimeterNorm >= maxPerimAtStart * 0.32) continue;
+
+        // Follow 1-to-1 chain forward up to 3 levels to see if it re-merges into a shared descendant
+        const chain: IsoLoop[] = [startLoop];
+        let curr = startLoop;
+        let isShortBubble = false;
+
+        while (chain.length <= 3) {
+          if (curr.childLoopIds.length !== 1) break;
+          const next = loopById.get(curr.childLoopIds[0]);
+          if (!next) break;
+          if (next.parentLoopIds.length > 1) {
+            // Re-merged into a node with another incoming branch!
+            isShortBubble = true;
+            break;
+          }
+          if (chain.length === 3) break;
+          chain.push(next);
+          curr = next;
+        }
+
+        if (isShortBubble) {
+          // Verify every level in the bubble has a larger surviving sibling contour
+          let safeToPrune = true;
+          for (const node of chain) {
+            const nodeLevel = levels.find((arr) => arr.some((x) => x.id === node.id));
+            if (!nodeLevel || nodeLevel.length <= 1) {
+              safeToPrune = false;
+              break;
+            }
+            const levelMax = Math.max(...nodeLevel.map((x) => x.perimeterNorm));
+            if (node.perimeterNorm >= levelMax * 0.32) {
+              safeToPrune = false;
+              break;
+            }
+          }
+          if (safeToPrune) {
+            for (const node of chain) bubbleRemove.add(node.id);
+          }
+        }
+      }
+    }
+
+    if (bubbleRemove.size > 0) {
+      removeLoopIds(bubbleRemove);
+      prunedAny = true;
+      continue;
+    }
+
+    // Pass B: 1-level micro-stubs and isolated micro-seeds
+    for (let k = 0; k < levels.length; k++) {
+      const lv = levels[k];
+      if (lv.length <= 1) continue;
+      const maxPerim = Math.max(...lv.map((l) => l.perimeterNorm));
+      const toRemove = new Set<number>();
+
+      for (const lp of lv) {
+        if (lp.perimeterNorm >= maxPerim * 0.45) continue;
+        const isOneLevelStub =
+          lp.parentLoopIds.length <= 1 &&
+          lp.childLoopIds.length === 0 &&
+          (lp.parentLoopIds.length === 0 ||
+            (loopById.get(lp.parentLoopIds[0])?.childLoopIds.length ?? 0) > 1);
+        const isOneLevelSeed =
+          lp.parentLoopIds.length === 0 &&
+          lp.childLoopIds.length === 1 &&
+          (loopById.get(lp.childLoopIds[0])?.parentLoopIds.length ?? 0) > 1;
+
+        if (isOneLevelStub || isOneLevelSeed) {
+          toRemove.add(lp.id);
+        }
+      }
+
+      if (toRemove.size > 0 && toRemove.size < lv.length) {
+        removeLoopIds(toRemove);
+        prunedAny = true;
       }
     }
   }
@@ -818,6 +943,41 @@ export function compileMeshGeodesicReeb(
         if (!recordedSplits.has(pLoop.id)) {
           recordedSplits.add(pLoop.id);
           const childBranches = siblings.map((s) => s.branchId);
+          // Count parent stitch partition per child branch for exact actionable hand-crochet split instructions
+          const siblingCounts = siblings.map((sib) =>
+            pRound.stitches.filter((pst) => {
+              const pVec: Vec3 = {
+                x: pst.position[0] / (heightCm * sceneScale),
+                y: pst.position[1] / (heightCm * sceneScale),
+                z: pst.position[2] / (heightCm * sceneScale),
+              };
+              let bestSibId = sib.id;
+              let bestD = Infinity;
+              for (const cand of siblings) {
+                for (let k = 0; k < cand.points.length; k += Math.max(1, Math.floor(cand.points.length / 12))) {
+                  const sp = cand.points[k].pos;
+                  const d = Math.hypot(pVec.x - sp.x, pVec.y - sp.y, pVec.z - sp.z);
+                  if (d < bestD) {
+                    bestD = d;
+                    bestSibId = cand.id;
+                  }
+                }
+              }
+              return bestSibId === sib.id;
+            }).length,
+          );
+          let cursorIdx = 1;
+          const rangeParts = childBranches.map((cb, idx) => {
+            const cnt = Math.max(1, siblingCounts[idx] ?? 1);
+            const start = cursorIdx;
+            const end = Math.min(pRound.stitchCount, cursorIdx + cnt - 1);
+            cursorIdx = end + 1;
+            const lbl = branchLabelMap.get(cb) ?? `B${cb}`;
+            return idx === 0
+              ? `主线继续钩 ${lbl}（承接 R${pRound.roundNumber} 第 ${start}–${end} 针 + 2ch 链桥成环）`
+              : `${lbl} 留线后于 R${pRound.roundNumber} 第 ${Math.min(start, pRound.stitchCount)} 针处重新接线（承接 ${cnt} 针并挑 2ch 链桥背侧成环）`;
+          });
+
           events.push({
             kind: 'split',
             roundNumber: rIdx + 1,
@@ -825,6 +985,7 @@ export function compileMeshGeodesicReeb(
             relatedBranchIds: childBranches,
             bridgeStitches: 2,
             note: `分叉 Split：${branchLabelMap.get(pLoop.branchId)} 分裂为 ${childBranches.map((cb) => branchLabelMap.get(cb)).join(' + ')}（链桥 2 ch 隔断）`,
+            actionDetail: `在 R${pRound.roundNumber}（${pRound.stitchCount} 针）完成后：${rangeParts.join('；')}。`,
           });
         }
       } else {
@@ -832,9 +993,11 @@ export function compileMeshGeodesicReeb(
       }
     } else if (parentLoops.length > 1) {
       isMergeChild = true;
+      const mergeParts: string[] = [];
       for (const pl of parentLoops) {
         const pr = loopToRound.get(pl.id)!;
         parentStitchesPool.push(...pr.stitches);
+        mergeParts.push(`${branchLabelMap.get(pl.branchId) ?? `B${pl.branchId}`}（R${pr.roundNumber}，${pr.stitchCount} 针）`);
       }
       // Order merged parent pool around merged loop centroid so angular pairing stays coherent
       const cxScene = isoLoop.centroid.x * heightCm * sceneScale;
@@ -852,16 +1015,19 @@ export function compileMeshGeodesicReeb(
         relatedBranchIds: parentLoops.map((p) => p.branchId),
         bridgeStitches: 2,
         note: `合流 Merge：${parentLoops.map((p) => branchLabelMap.get(p.branchId)).join(' + ')} 边钩边连合并为 ${branchLabel}`,
+        actionDetail: `将 ${mergeParts.join(' 与 ')} 贴合对齐，用 2 针引拔/链桥桥接首尾，沿外圈连续挑钩合并为 ${branchLabel}（R${rIdx + 1}）。`,
       });
     }
 
     // Determine target stitch count
     let targetCount = Math.max(6, Math.round(perimCm / gauge.stitchWidthCm));
     const isSeedRound = parentStitchesPool.length === 0;
-    if (isSeedRound) {
+    const isOpenRimSeed = isSeedRound && openTop && direction === 'top-down';
+    if (isSeedRound && !isOpenRimSeed) {
       targetCount = Math.max(6, Math.min(12, Math.round(perimCm / gauge.stitchWidthCm)));
     }
-    const prevCount = isSeedRound ? 0 : Math.max(4, parentStitchesPool.length);
+    // Use exact parent pool length so parent fan-out never exceeds 2x without silent edge stripping
+    const prevCount = isSeedRound ? 0 : parentStitchesPool.length;
 
     // Detect sharp geometric crease (>55 deg meridional normal turn from parent) -> automatic BLO anchor!
     // Uses average per-point vertical normal turn (never cancels around circular cylinders like meanNormal)
@@ -896,6 +1062,7 @@ export function compileMeshGeodesicReeb(
       targetCount,
       isSeedRound ? 0 : rIdx,
       staggered,
+      isOpenRimSeed,
     );
 
     const alignRef =
@@ -990,6 +1157,7 @@ export function compileMeshGeodesicReeb(
 
       const finalHeightOp: StitchHeightOp = stitchOverrides[loopId] ?? autoHeightOp;
       const overrideColor = carrierOverrides[loopId];
+      const finalAnchor: StitchAnchor = anchorOverrides[loopId] ?? anchor;
 
       stitches.push({
         id: loopId,
@@ -998,7 +1166,7 @@ export function compileMeshGeodesicReeb(
         branchId: isoLoop.branchId,
         kind: expandedKinds[i] ?? 'sc',
         heightOp: finalHeightOp,
-        anchor,
+        anchor: finalAnchor,
         position: cur,
         normal: [sp.normal.x, sp.normal.y, sp.normal.z],
         tangent: [txRaw / tLen, tyRaw / tLen, tzRaw / tLen],
@@ -1009,10 +1177,26 @@ export function compileMeshGeodesicReeb(
       });
     }
 
-    const baseNotation = formatRoundNotation(operations, actualCount, isSeedRound ? 0 : rIdx);
+    const roundAnchor: StitchAnchor =
+      stitches.length > 0 && stitches.every((s) => s.anchor === 'BLO')
+        ? 'BLO'
+        : stitches.length > 0 && stitches.every((s) => s.anchor === 'FLO')
+          ? 'FLO'
+          : 'both';
+
+    // Single-source-of-truth notation directly from final StitchNodes (reflects adaptive T/F/SL, anchors, joinMode & user edits!)
+    const baseNotation = formatRoundFromStitches(
+      operations,
+      stitches,
+      isSeedRound ? 0 : rIdx,
+      {
+        foundationMode: isOpenRimSeed ? 'open_chain' : 'magic_ring',
+        roundJoinMode,
+        roundAnchor,
+      },
+    );
     const prefixCn = [
       branchCount > 1 ? `[${branchLabel}]` : '',
-      anchor === 'BLO' ? 'BLO(后半针)' : '',
       isSplitChild ? '分叉起针:' : '',
       isMergeChild ? '边钩边连:' : '',
       useAdaptiveHeight ? '变高适配:' : '',
@@ -1021,7 +1205,6 @@ export function compileMeshGeodesicReeb(
       .join(' ');
     const prefixUs = [
       branchCount > 1 ? `[${branchLabel}]` : '',
-      anchor === 'BLO' ? 'BLO' : '',
       isSplitChild ? 'Split:' : '',
       isMergeChild ? 'Join:' : '',
     ]
@@ -1038,7 +1221,9 @@ export function compileMeshGeodesicReeb(
       color: branchColor,
       branchId: isoLoop.branchId,
       branchLabel,
-      anchor,
+      anchor: roundAnchor,
+      joinMode: roundJoinMode,
+      foundationMode: isSeedRound ? (isOpenRimSeed ? 'open_chain' : 'magic_ring') : undefined,
       operations,
       cnText: prefixCn ? `${prefixCn} ${baseNotation.cnText}` : baseNotation.cnText,
       usText: prefixUs ? `${prefixUs} ${baseNotation.usText}` : baseNotation.usText,
@@ -1069,11 +1254,6 @@ export function compileMeshGeodesicReeb(
     for (const pid of lp.parentIds) {
       const parent = stitchById.get(pid);
       if (!parent) continue;
-      // Enforce physical child fan-out cap <= 2 for clean DAG invariants
-      if (parent.childIds.length >= 2) {
-        lp.parentIds = lp.parentIds.filter((id) => id !== pid);
-        continue;
-      }
       parent.childIds.push(lp.id);
       const isCrossBranch = parent.branchId !== lp.branchId;
       const edgeKind = isCrossBranch
@@ -1206,11 +1386,13 @@ export function compileMeshGeodesicReeb(
     block1_metadata: {
       schemaVersion: 'CSN-v1',
       constructionMode: 'geodesic_reeb',
+      roundJoinMode,
       direction,
       openTop,
       gaugeId: gauge.id,
       carrierOverrides: { ...carrierOverrides },
       stitchOverrides: { ...stitchOverrides },
+      anchorOverrides: { ...anchorOverrides },
       diagnostics,
     },
     block2_structures: {
@@ -1225,7 +1407,7 @@ export function compileMeshGeodesicReeb(
     validation,
   };
 
-  return {
+  const result: CrochetPatternResult = {
     title: parsed.name.replace(/\.(obj|stl)$/i, ''),
     subtitle: `测地 Reeb 网格 · ${branches.length} 分支 · ${parsed.triangleCount.toLocaleString()} 面`,
     heightCm,
@@ -1244,4 +1426,7 @@ export function compileMeshGeodesicReeb(
     referenceMeshPositions: parsed.normalizedPositions,
     csn,
   };
+
+  result.craftAudit = auditCrochetCraft(result);
+  return result;
 }

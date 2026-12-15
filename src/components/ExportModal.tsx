@@ -1,26 +1,41 @@
 import React, { useState } from 'react';
-import { Check, Copy, Download, X } from 'lucide-react';
+import { Check, Copy, Download, Save, X } from 'lucide-react';
 import { exportPatternMarkdown } from '../core/crochetEngine';
-import type { CrochetPatternResult, NotationStandard } from '../core/types';
+import {
+  exportTapestryMarkdown,
+  generateFullCrochetSvg,
+  generateTapestrySvg,
+} from '../core/svgExporter';
+import type { CrochetPatternResult, NotationStandard, TapestryPattern } from '../core/types';
 
 interface ExportModalProps {
   open: boolean;
   onClose: () => void;
+  activeWorkspace: 'studio3d' | 'image';
   pattern: CrochetPatternResult;
+  tapestryPattern: TapestryPattern;
   notation: NotationStandard;
+  onSaveProjectFile?: () => void;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   onClose,
+  activeWorkspace,
   pattern,
+  tapestryPattern,
   notation,
+  onSaveProjectFile,
 }) => {
   const [copied, setCopied] = useState(false);
 
   if (!open) return null;
 
-  const markdownText = exportPatternMarkdown(pattern, notation);
+  const isTapestry = activeWorkspace === 'image';
+  const activeTitle = isTapestry ? tapestryPattern.title : pattern.title;
+  const markdownText = isTapestry
+    ? exportTapestryMarkdown(tapestryPattern, notation)
+    : exportPatternMarkdown(pattern, notation);
 
   const downloadBlob = (content: string, filename: string, mime: string) => {
     const blob = new Blob([content], { type: mime });
@@ -45,17 +60,45 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   const handleDownloadSvg = () => {
-    const svgEl = document.getElementById('crochet-symbol-svg');
-    if (!svgEl) return;
-    const serialized = new XMLSerializer().serializeToString(svgEl);
+    if (isTapestry) {
+      const svgContent = generateTapestrySvg(tapestryPattern);
+      downloadBlob(
+        svgContent,
+        `${tapestryPattern.title}-提花方格图解.svg`,
+        'image/svg+xml;charset=utf-8',
+      );
+      return;
+    }
+
+    // Standalone full-pattern vector SVG exporter: never depends on DOM tab visibility or round truncation
+    const svgContent = generateFullCrochetSvg(pattern);
     downloadBlob(
-      `<?xml version="1.0" encoding="UTF-8"?>\n${serialized}`,
-      `${pattern.title}-符号图解.svg`,
+      svgContent,
+      `${pattern.title}-完整符号图解.svg`,
       'image/svg+xml;charset=utf-8',
     );
   };
 
-  const handleDownloadCrochetGraph = () => {
+  const handleDownloadJson = () => {
+    if (isTapestry) {
+      const payload = {
+        format: 'hookflow-tapestry-v1',
+        title: tapestryPattern.title,
+        width: tapestryPattern.width,
+        height: tapestryPattern.height,
+        totalStitches: tapestryPattern.totalStitches,
+        palette: tapestryPattern.palette,
+        grid: tapestryPattern.grid,
+        rows: tapestryPattern.rows,
+      };
+      downloadBlob(
+        JSON.stringify(payload, null, 2),
+        `${tapestryPattern.title}-提花图解.json`,
+        'application/json;charset=utf-8',
+      );
+      return;
+    }
+
     const csnPayload = {
       title: pattern.title,
       heightCm: pattern.heightCm,
@@ -68,7 +111,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           indexInRound: s.indexInRound,
           kind: s.kind,
           heightOp: s.heightOp,
+          anchor: s.anchor ?? 'both',
+          branchId: s.branchId ?? 0,
           color: s.color,
+          hasColorOverride: Boolean(s.hasColorOverride),
           parentIds: s.parentIds,
           childIds: s.childIds,
           pos: s.position.map((v) => Number(v.toFixed(4))),
@@ -88,6 +134,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         rounds: pattern.rounds.map((r) => ({
           round: r.roundNumber,
           stitchCount: r.stitchCount,
+          branchId: r.branchId ?? 0,
+          foundationMode: r.foundationMode,
           color: r.color,
           cn: r.cnText,
           us: r.usText,
@@ -107,15 +155,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-modal-title"
+      data-testid="export-modal"
+      data-export-workspace={activeWorkspace}
     >
       <div className="w-full max-w-2xl bg-white border border-[#E2E2DC] rounded-xl shadow-xl overflow-hidden flex flex-col max-h-[88vh]">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#ECECE6]">
           <div>
             <h2 id="export-modal-title" className="text-base font-semibold text-[#18181B]">
-              导出钩针图解与拓扑数据
+              {isTapestry ? '导出提花方格图解' : '导出钩针图解与工程文件'}
             </h2>
             <p className="text-xs text-[#646460] mt-0.5 tabular-nums">
-              {pattern.title} · {pattern.rounds.length} 圈 · {pattern.totalStitches} 针
+              {isTapestry
+                ? `${tapestryPattern.title} · ${tapestryPattern.width} 针 × ${tapestryPattern.height} 行 · 共 ${tapestryPattern.totalStitches} 短针`
+                : `${pattern.title} · ${pattern.rounds.length} 圈 · ${pattern.totalStitches} 针`}
             </p>
           </div>
           <button
@@ -129,17 +181,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         </div>
 
         <div className="p-5 overflow-y-auto flex flex-col gap-4">
-          <pre className="w-full max-h-[300px] overflow-y-auto rounded-lg bg-[#F7F7F5] border border-[#E4E4DE] p-3.5 text-xs font-mono text-[#27272A] whitespace-pre-wrap leading-relaxed">
+          <pre
+            className="w-full max-h-[300px] overflow-y-auto rounded-lg bg-[#F7F7F5] border border-[#E4E4DE] p-3.5 text-xs font-mono text-[#27272A] whitespace-pre-wrap leading-relaxed"
+            data-testid="export-markdown-preview"
+          >
             {markdownText}
           </pre>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className={`grid grid-cols-1 ${!isTapestry && onSaveProjectFile ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'} gap-2.5`}>
             <button
               type="button"
               onClick={() =>
-                downloadBlob(markdownText, `${pattern.title}-图解.md`, 'text/markdown;charset=utf-8')
+                downloadBlob(markdownText, `${activeTitle}-图解.md`, 'text/markdown;charset=utf-8')
               }
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[#D8D8D2] text-xs font-medium text-[#18181B] hover:bg-[#F5F5F0] transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border border-[#D8D8D2] text-xs font-medium text-[#18181B] hover:bg-[#F5F5F0] transition-colors whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               <span>下载 Markdown</span>
@@ -147,21 +202,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
             <button
               type="button"
+              data-testid="export-download-svg"
               onClick={handleDownloadSvg}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[#D8D8D2] text-xs font-medium text-[#18181B] hover:bg-[#F5F5F0] transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border border-[#D8D8D2] text-xs font-medium text-[#18181B] hover:bg-[#F5F5F0] transition-colors whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>下载圆形 SVG 图</span>
+              <span>{isTapestry ? '下载提花 SVG' : '下载完整 SVG'}</span>
             </button>
 
             <button
               type="button"
-              onClick={handleDownloadCrochetGraph}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[#D8D8D2] text-xs font-medium text-[#18181B] hover:bg-[#F5F5F0] transition-colors whitespace-nowrap"
+              onClick={handleDownloadJson}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border border-[#D8D8D2] text-xs font-medium text-[#18181B] hover:bg-[#F5F5F0] transition-colors whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>导出 CSN v1 JSON</span>
+              <span>{isTapestry ? '导出提花 JSON' : '导出 CSN JSON'}</span>
             </button>
+
+            {!isTapestry && onSaveProjectFile && (
+              <button
+                type="button"
+                data-testid="export-save-project"
+                onClick={onSaveProjectFile}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border border-[#2E4A8F]/35 bg-[#2E4A8F]/6 text-xs font-medium text-[#2E4A8F] hover:bg-[#2E4A8F]/12 transition-colors whitespace-nowrap"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>保存 .hookflow</span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compilePresetModel } from './crochetEngine';
+import { compilePresetModel, exportPatternMarkdown } from './crochetEngine';
 import { compileMeshGeodesicReeb } from './geodesicReebEngine';
 import { analyzeMeshForCrochet, parseObjTriangles } from './meshParser';
 import { relaxCrochetPatternPBD } from './pbdPhysics';
@@ -64,12 +64,47 @@ test('Genus-1 Handled Mug (.OBJ) geodesic Reeb solver detects both Split and Mer
     `DAG validation failed: ${pattern.csn.validation.errors.join('; ')}`,
   );
 
+  const branches = pattern.csn.block2_structures.branches ?? [];
   const events = pattern.csn.block2_structures.events ?? [];
   const splits = events.filter((e) => e.kind === 'split');
   const merges = events.filter((e) => e.kind === 'merge');
 
   assert.ok(splits.length >= 1, `Handled Mug must detect Split at lower handle attach, got ${splits.length}`);
   assert.ok(merges.length >= 1, `Handled Mug must detect Merge at upper handle rejoin, got ${merges.length}`);
+  assert.ok(
+    branches.length <= 6,
+    `Handled Mug persistence pruning should avoid excessive noisy micro-branches, got ${branches.length}`,
+  );
+
+  // P0-1: Adaptive non-sc stitch heights (T/F/SL) in geodesic rounds must appear in cnText/usText
+  const adaptiveRound = pattern.rounds.find((r) =>
+    r.stitches.some((s) => s.heightOp === 'dc' || s.heightOp === 'hdc' || s.heightOp === 'slst'),
+  );
+  if (adaptiveRound) {
+    assert.ok(
+      /[TF]|SL/.test(adaptiveRound.cnText),
+      `Geodesic round ${adaptiveRound.roundNumber} has adaptive heights but cnText omitted them: ${adaptiveRound.cnText}`,
+    );
+    assert.ok(
+      /(dc|hdc|sl st)/.test(adaptiveRound.usText),
+      `Geodesic round ${adaptiveRound.roundNumber} has adaptive heights but usText omitted them: ${adaptiveRound.usText}`,
+    );
+  }
+
+  // M2-1: Actionable Split/Merge instructions must exist and appear in Markdown export
+  assert.ok(
+    splits.every((s) => typeof s.actionDetail === 'string' && s.actionDetail.length > 10),
+    'Every Split event must carry actionable stitch-range actionDetail',
+  );
+  assert.ok(
+    merges.every((m) => typeof m.actionDetail === 'string' && m.actionDetail.length > 10),
+    'Every Merge event must carry actionable rejoin actionDetail',
+  );
+  const mugMd = exportPatternMarkdown(pattern, 'cn');
+  assert.ok(
+    mugMd.includes('结构节点') && (mugMd.includes('分叉') || mugMd.includes('主线继续钩')) && mugMd.includes('合流'),
+    'Markdown must surface Split/Merge action steps',
+  );
 });
 
 test('Standing Bear (.OBJ) detects both bottom leg Merge and top ear Split', () => {

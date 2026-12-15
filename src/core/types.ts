@@ -10,6 +10,42 @@ export type NotationStandard = 'cn' | 'us';
 
 export type GrowthDirection = 'bottom-up' | 'top-down';
 
+export type CrochetMode = 'amigurumi' | 'openVessel';
+
+export type FoundationMode = 'magic_ring' | 'open_chain';
+
+export type RoundJoinMode = 'spiral' | 'joined';
+
+export type CraftIssueSeverity = 'warning' | 'info';
+
+export type CraftIssueCode =
+  | 'ruffle_risk'
+  | 'cupping_risk'
+  | 'long_float'
+  | 'narrow_tube'
+  | 'missing_blo_crease'
+  | 'stripe_jog';
+
+export interface CraftAuditIssue {
+  id: string;
+  code: CraftIssueCode;
+  severity: CraftIssueSeverity;
+  title: string;
+  detail: string;
+  roundNumbers: number[];
+  /** Optional quick-fix action kind for 1-click UI resolution */
+  quickFixKind?: 'apply_blo_round' | 'switch_joined_rounds';
+  quickFixRound?: number;
+  quickFixLabel?: string;
+}
+
+export interface CraftAuditReport {
+  score: number;
+  passed: boolean;
+  issues: CraftAuditIssue[];
+  summary: string;
+}
+
 export interface ProfileControlPoint {
   /** Normalized radius (0..1) relative to object height */
   r: number;
@@ -111,6 +147,8 @@ export interface TopologyEvent {
   branchId: number;
   relatedBranchIds: number[];
   note: string;
+  /** Actionable step-by-step stitch-index hand-crochet instruction for split/merge execution */
+  actionDetail?: string;
   bridgeStitches?: number;
 }
 
@@ -174,11 +212,15 @@ export interface CSNContainer {
   block1_metadata: {
     schemaVersion: 'CSN-v1';
     constructionMode: 'spiral_round' | 'geodesic_reeb';
+    crochetMode?: CrochetMode;
+    foundationMode?: FoundationMode;
+    roundJoinMode?: RoundJoinMode;
     direction: GrowthDirection;
     openTop: boolean;
     gaugeId: string;
     carrierOverrides: Record<number, string>;
     stitchOverrides: Record<number, StitchHeightOp>;
+    anchorOverrides?: Record<number, StitchAnchor>;
     diagnostics: string[];
   };
   block2_structures: {
@@ -206,6 +248,10 @@ export interface CrochetRound {
   branchLabel?: string;
   /** True when round uses BLO (Back Loop Only) for sharp geometric crease */
   anchor?: StitchAnchor;
+  /** Round join mode used when generating this round */
+  joinMode?: RoundJoinMode;
+  /** Foundation type on Round 1 (magic_ring vs open_chain for open rims) */
+  foundationMode?: FoundationMode;
   /** Ordered operations for this round */
   operations: StitchKind[];
   /** Human-readable CN notation (e.g. "(2X, V)*6 [24]") */
@@ -254,6 +300,8 @@ export interface CrochetPatternResult {
   referenceMeshPositions?: Float32Array;
   /** Unified CSN Loop DAG + Stitch Mesh + Reeb Graph container */
   csn: CSNContainer;
+  /** L4 craft-level crochetability audit report */
+  craftAudit?: CraftAuditReport;
 }
 
 export interface TapestryColor {

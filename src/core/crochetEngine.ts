@@ -1,15 +1,20 @@
+import { auditCrochetCraft } from './craftAudit';
 import type {
   AccentPart,
   CSNContainer,
   CSNValidationReport,
+  CrochetMode,
   CrochetPatternResult,
   CrochetRound,
+  FoundationMode,
   GrowthDirection,
   LoopEdge,
   MeshCrossSection,
   ParsedMeshSummary,
   PresetModel,
   ProfileControlPoint,
+  RoundJoinMode,
+  StitchAnchor,
   StitchHeightOp,
   StitchKind,
   StitchMeshFace,
@@ -108,6 +113,7 @@ export function sampleSectionsByArcLength(
   rawSections: MeshCrossSection[],
   rowHeightCm: number,
   direction: GrowthDirection,
+  startsAtOpenRim = false,
 ): SampledMeridianPoint[] {
   const ordered = direction === 'bottom-up' ? [...rawSections] : [...rawSections].reverse();
   const cumulativeArc: number[] = [0];
@@ -126,10 +132,13 @@ export function sampleSectionsByArcLength(
   const result: SampledMeridianPoint[] = [];
 
   for (let r = 0; r <= roundCount; r++) {
-    // Sample slightly inside poles so Round 1 starts cleanly with a Magic Ring radius
+    // When starting at an open rim (top-down vase/cup), sample right at the rim (targetArc = 0);
+    // otherwise sample slightly inside closed poles so Round 1 starts cleanly with a Magic Ring radius.
     const targetArc =
       r === 0
-        ? Math.min(rowHeightCm * 0.45, totalArc * 0.04)
+        ? startsAtOpenRim
+          ? 0
+          : Math.min(rowHeightCm * 0.45, totalArc * 0.04)
         : r === roundCount
           ? Math.max(totalArc - rowHeightCm * 0.35, totalArc * 0.96)
           : (r / roundCount) * totalArc;
@@ -180,9 +189,12 @@ export function scheduleRoundOperations(
   targetCount: number,
   roundIndex: number,
   staggered: boolean,
+  openStart = false,
 ): { operations: StitchKind[]; actualCount: number; curvatureWarning: boolean; incCount: number; decCount: number } {
   if (roundIndex === 0) {
-    const startCount = Math.max(6, Math.min(18, targetCount));
+    const startCount = openStart
+      ? Math.max(6, targetCount)
+      : Math.max(6, Math.min(18, targetCount));
     return {
       operations: Array.from({ length: startCount }, () => 'MR' as StitchKind),
       actualCount: startCount,
@@ -192,15 +204,14 @@ export function scheduleRoundOperations(
     };
   }
 
-  // Enforce physical crochet curvature constraints:
-  // Cannot increase more than 2x previous stitches (every stitch = inc)
-  // Cannot decrease below ceil(prevCount / 2) (every pair = dec)
-  const maxAllowed = prevCount * 2;
-  const minAllowed = Math.max(6, Math.ceil(prevCount / 2));
+  // Enforce standard amigurumi/vessel 1-to-2 / 2-to-1 per-round shaping bounds
+  const safePrev = Math.max(1, prevCount);
+  const maxAllowed = safePrev * 2;
+  const minAllowed = Math.max(Math.min(6, safePrev), Math.ceil(safePrev / 2));
   const clamped = Math.max(minAllowed, Math.min(maxAllowed, targetCount));
   const curvatureWarning = Math.abs(targetCount - clamped) >= 2;
 
-  const delta = clamped - prevCount;
+  const delta = clamped - safePrev;
 
   if (delta === 0) {
     return {
@@ -359,6 +370,251 @@ function compressRunLength(ops: StitchKind[], std: 'cn' | 'us'): string {
   return parts.join(', ');
 }
 
+interface SemanticOpToken {
+  key: string;
+  cn: string;
+  us: string;
+  isPlainSc: boolean;
+}
+
+function heightSymbol(op: StitchHeightOp, std: 'cn' | 'us'): string {
+  if (std === 'cn') {
+    if (op === 'slst') return 'SL';
+    if (op === 'hdc') return 'T';
+    if (op === 'dc') return 'F';
+    return 'X';
+  }
+  if (op === 'slst') return 'sl st';
+  if (op === 'hdc') return 'hdc';
+  if (op === 'dc') return 'dc';
+  return 'sc';
+}
+
+function buildSemanticOpToken(
+  kind: StitchKind,
+  st0: StitchNode | undefined,
+  st1: StitchNode | undefined,
+  roundAnchor: StitchAnchor,
+): SemanticOpToken {
+  const h0: StitchHeightOp = st0?.heightOp ?? 'sc';
+  const c0 = st0?.hasColorOverride ? st0.color : '';
+  const a0: StitchAnchor = st0?.anchor ?? 'both';
+  const anchorTag = a0 !== roundAnchor && a0 !== 'both' ? `(${a0})` : '';
+
+  if (kind === 'inc') {
+    const h1: StitchHeightOp = st1?.heightOp ?? h0;
+    const c1 = st1?.hasColorOverride ? st1.color : '';
+    const colorTag = c0 || c1 ? `[${c0 || c1}]` : '';
+    let cnBase: string;
+    let usBase: string;
+    if (h0 === 'sc' && h1 === 'sc') {
+      cnBase = 'V';
+      usBase = 'inc';
+    } else if (h0 === h1) {
+      cnBase = h0 === 'hdc' ? 'TV' : h0 === 'dc' ? 'FV' : 'SL-V';
+      usBase = `${heightSymbol(h0, 'us')} inc`;
+    } else {
+      cnBase = `(${heightSymbol(h0, 'cn')}+${heightSymbol(h1, 'cn')})V`;
+      usBase = `(${heightSymbol(h0, 'us')}+${heightSymbol(h1, 'us')}) inc`;
+    }
+    return {
+      key: `inc:${h0}:${h1}:${anchorTag}:${colorTag}`,
+      cn: `${cnBase}${anchorTag}${colorTag}`,
+      us: `${usBase}${anchorTag}${colorTag}`,
+      isPlainSc: false,
+    };
+  }
+
+  if (kind === 'dec') {
+    const colorTag = c0 ? `[${c0}]` : '';
+    const cnBase = h0 === 'sc' ? 'A' : h0 === 'hdc' ? 'TA' : h0 === 'dc' ? 'FA' : 'SL-A';
+    const usBase = h0 === 'sc' ? 'dec' : `${heightSymbol(h0, 'us')}2tog`;
+    return {
+      key: `dec:${h0}:${anchorTag}:${colorTag}`,
+      cn: `${cnBase}${anchorTag}${colorTag}`,
+      us: `${usBase}${anchorTag}${colorTag}`,
+      isPlainSc: false,
+    };
+  }
+
+  // 'sc' or 'MR'
+  const colorTag = c0 ? `[${c0}]` : '';
+  const cnBase = heightSymbol(h0, 'cn');
+  const usBase = heightSymbol(h0, 'us');
+  return {
+    key: `st:${h0}:${anchorTag}:${colorTag}`,
+    cn: `${cnBase}${anchorTag}${colorTag}`,
+    us: `${usBase}${anchorTag}${colorTag}`,
+    isPlainSc: h0 === 'sc' && !colorTag && !anchorTag,
+  };
+}
+
+function compressSemanticTokens(tokens: SemanticOpToken[], std: 'cn' | 'us'): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    let j = i + 1;
+    while (j < tokens.length && tokens[j].key === tokens[i].key) j++;
+    const count = j - i;
+    const sym = std === 'cn' ? tokens[i].cn : tokens[i].us;
+    if (count === 1) {
+      parts.push(sym);
+    } else if (std === 'cn') {
+      // Avoid ambiguity like "2SL[...]" vs "2X" — use compact prefix for single-char symbols
+      parts.push(/^[XVATFL]/.test(sym) && !sym.includes('(') ? `${count}${sym}` : `${count}×${sym}`);
+    } else {
+      parts.push(`${count} ${sym}`);
+    }
+    i = j;
+  }
+  return parts.join(', ');
+}
+
+function turningChainCountForRound(stitches: StitchNode[]): number {
+  let dcCount = 0;
+  let hdcCount = 0;
+  for (const st of stitches) {
+    if (st.heightOp === 'dc') dcCount++;
+    else if (st.heightOp === 'hdc') hdcCount++;
+  }
+  const n = Math.max(1, stitches.length);
+  if (dcCount / n >= 0.4) return 3;
+  if (hdcCount / n >= 0.4) return 2;
+  return 1;
+}
+
+/**
+ * Single-source-of-truth formatter deriving CN/US instructions directly from the final StitchNode[]
+ * (reflecting per-stitch heightOp mutations, auto adaptive heights, single-stitch color overrides,
+ * BLO/FLO loop anchors, spiral vs joined rounds, and open-rim foundation chains).
+ */
+export function formatRoundFromStitches(
+  operations: StitchKind[],
+  stitches: StitchNode[],
+  roundIndex: number,
+  options?: {
+    foundationMode?: FoundationMode;
+    roundJoinMode?: RoundJoinMode;
+    roundAnchor?: StitchAnchor;
+  },
+): { cnText: string; usText: string } {
+  const stitchCount = stitches.length;
+  const foundationMode = options?.foundationMode ?? 'magic_ring';
+  const roundJoinMode = options?.roundJoinMode ?? 'spiral';
+  const roundAnchor: StitchAnchor = options?.roundAnchor ?? 'both';
+
+  // Walk operations in lockstep with generated stitches
+  const tokens: SemanticOpToken[] = [];
+  let cursor = 0;
+  for (const op of operations) {
+    if (op === 'inc') {
+      tokens.push(buildSemanticOpToken('inc', stitches[cursor], stitches[cursor + 1], roundAnchor));
+      cursor += 2;
+    } else {
+      tokens.push(buildSemanticOpToken(op, stitches[cursor], undefined, roundAnchor));
+      cursor += 1;
+    }
+  }
+
+  const allPlainSc = tokens.length > 0 && tokens.every((t) => t.isPlainSc);
+  const anchorPrefixCn =
+    roundAnchor === 'BLO' ? 'BLO(内半针) ' : roundAnchor === 'FLO' ? 'FLO(外半针) ' : '';
+  const anchorPrefixUs =
+    roundAnchor === 'BLO' ? 'BLO: ' : roundAnchor === 'FLO' ? 'FLO: ' : '';
+
+  const wrapJoined = (bodyCn: string, bodyUs: string, isFoundation: boolean): { cnText: string; usText: string } => {
+    if (roundJoinMode !== 'joined') {
+      return {
+        cnText: `${anchorPrefixCn}${bodyCn} [${stitchCount}]`,
+        usText: `${anchorPrefixUs}${bodyUs} (${stitchCount})`,
+      };
+    }
+    if (isFoundation) {
+      return {
+        cnText: `${anchorPrefixCn}${bodyCn}，首针引拔 [${stitchCount}]`,
+        usText: `${anchorPrefixUs}${bodyUs}, sl st to join (${stitchCount})`,
+      };
+    }
+    const ch = turningChainCountForRound(stitches);
+    return {
+      cnText: `${anchorPrefixCn}起${ch}锁针，${bodyCn}，首针引拔 [${stitchCount}]`,
+      usText: `${anchorPrefixUs}ch ${ch}, ${bodyUs}, sl st to join (${stitchCount})`,
+    };
+  };
+
+  if (roundIndex === 0) {
+    if (foundationMode === 'open_chain') {
+      const bodyCn = allPlainSc ? `不加不减 ${stitchCount}X` : compressSemanticTokens(tokens, 'cn');
+      const bodyUs = allPlainSc ? `${stitchCount} sc` : compressSemanticTokens(tokens, 'us');
+      return wrapJoined(
+        `锁针起针 ${stitchCount}ch 引拔成环，${bodyCn}`,
+        `ch ${stitchCount}, sl st to join, ${bodyUs}`,
+        true,
+      );
+    }
+    if (allPlainSc) {
+      return wrapJoined(`环形起针 ${stitchCount}X`, `MR ${stitchCount} sc`, true);
+    }
+    return wrapJoined(
+      `环形起针 ${compressSemanticTokens(tokens, 'cn')}`,
+      `MR ${compressSemanticTokens(tokens, 'us')}`,
+      true,
+    );
+  }
+
+  if (allPlainSc) {
+    return wrapJoined(`不加不减 ${stitchCount}X`, `${stitchCount} sc`, false);
+  }
+
+  const allSameKey = tokens.length > 0 && tokens.every((t) => t.key === tokens[0].key);
+  if (allSameKey) {
+    return wrapJoined(
+      compressSemanticTokens(tokens, 'cn'),
+      compressSemanticTokens(tokens, 'us'),
+      false,
+    );
+  }
+
+  // Detect exact periodic repeat over semantic tokens (preserving heights + anchors + color overrides!)
+  for (let repeat = Math.floor(tokens.length / 2); repeat >= 2; repeat--) {
+    if (tokens.length % repeat !== 0) continue;
+    const chunkLen = tokens.length / repeat;
+    let periodic = true;
+    for (let i = chunkLen; i < tokens.length; i++) {
+      if (tokens[i].key !== tokens[i % chunkLen].key) {
+        periodic = false;
+        break;
+      }
+    }
+    if (periodic) {
+      const chunk = tokens.slice(0, chunkLen);
+      return wrapJoined(
+        `(${compressSemanticTokens(chunk, 'cn')}) × ${repeat}`,
+        `(${compressSemanticTokens(chunk, 'us')}) × ${repeat}`,
+        false,
+      );
+    }
+  }
+
+  return wrapJoined(
+    compressSemanticTokens(tokens, 'cn'),
+    compressSemanticTokens(tokens, 'us'),
+    false,
+  );
+}
+
+/**
+ * Pure helper to find the horizontally mirrored stitch ID in the same round
+ * (useful for symmetrical eyes, cheeks, stripes, or ear/handle markings).
+ */
+export function getMirroredStitchId(round: CrochetRound, loopId: number): number | null {
+  const idx = round.stitches.findIndex((s) => s.id === loopId);
+  if (idx < 0 || round.stitches.length < 2) return null;
+  const mirrorIdx = (round.stitches.length - 1 - idx) % round.stitches.length;
+  if (mirrorIdx === idx) return null;
+  return round.stitches[mirrorIdx]?.id ?? null;
+}
+
 /**
  * Sample a point along a closed 2D contour at fraction u in [0, 1).
  */
@@ -390,20 +646,26 @@ export interface CompileOptions {
   gauge: YarnGauge;
   staggered: boolean;
   direction: GrowthDirection;
+  roundJoinMode?: RoundJoinMode;
   openTop?: boolean;
   accents?: AccentPart[];
   referenceMeshPositions?: Float32Array;
   /** Block 1 per-loop color overrides (loop_id -> hex) */
   carrierOverrides?: Record<number, string>;
-  /** Block 2 per-loop stitch height overrides (loop_id -> sc/hdc/dc) */
+  /** Block 2 per-loop stitch height overrides (loop_id -> slst/sc/hdc/dc) */
   stitchOverrides?: Record<number, StitchHeightOp>;
+  /** Block 2 per-loop top-V insertion anchor overrides (loop_id -> both/BLO/FLO) */
+  anchorOverrides?: Record<number, StitchAnchor>;
 }
 
 /**
- * Validate Crochet Loop DAG invariants (inspired by KSN v1 validate_snapshot_model):
- * - Every Wale edge references valid existing loops and strictly advances roundIndex (DAG acyclic)
- * - Every loop has <= 2 real parents (sc=1, inc-half=1, dec=2, MR=0)
- * - Every parent loop hosts <= 2 child stitches (standard sc/inc physical bound)
+ * Strict Crochet Loop DAG & Stitch-Mesh Validator:
+ * - No duplicate loop_ids
+ * - Bidirectional consistency between parentIds and childIds
+ * - Exact 1:1 correspondence between loopEdges and all (parentId -> childId) relationships (catches missing edges!)
+ * - Acyclic Wale edges (parent.roundIndex < child.roundIndex)
+ * - Physical parent/child fan-out bounds (<= 2) & stitch-kind parent expectations
+ * - Stitch-Mesh face vertex existence & arity check (quad=4, pentagon=5, triangle=3)
  * - openLoops matches exact set of unconsumed active loops (childIds.length === 0)
  */
 export function validateCrochetGraph(
@@ -423,6 +685,8 @@ export function validateCrochetGraph(
 
   let maxParents = 0;
   let maxChildren = 0;
+  const expectedEdgeCounts = new Map<string, number>();
+
   for (const lp of loops) {
     if (lp.parentIds.length > maxParents) maxParents = lp.parentIds.length;
     if (lp.childIds.length > maxChildren) maxChildren = lp.childIds.length;
@@ -432,8 +696,39 @@ export function validateCrochetGraph(
     if (lp.childIds.length > 2) {
       errors.push(`线圈 #${lp.id} 子线圈扇出 (${lp.childIds.length}) 超过标准加针上限 2`);
     }
+    if (lp.kind === 'MR' && lp.parentIds.length !== 0) {
+      errors.push(`起针线圈 #${lp.id} 不应存在父线圈`);
+    }
+    if (lp.kind !== 'MR' && lp.parentIds.length === 0) {
+      errors.push(`非起针线圈 #${lp.id} (R${lp.roundIndex + 1}) 缺少父线圈锚点`);
+    }
+
+    // Bidirectional parent -> child verification + expected Wale edge ledger
+    for (const pid of lp.parentIds) {
+      const parent = loopMap.get(pid);
+      if (!parent) {
+        errors.push(`线圈 #${lp.id} 引用了不存在的父线圈 #${pid}`);
+        continue;
+      }
+      if (!parent.childIds.includes(lp.id)) {
+        errors.push(`父子关系不对称：#${lp.id} 声明父线圈 #${pid}，但 #${pid}.childIds 未包含 #${lp.id}`);
+      }
+      const key = `${pid}->${lp.id}`;
+      expectedEdgeCounts.set(key, (expectedEdgeCounts.get(key) ?? 0) + 1);
+    }
+
+    for (const cid of lp.childIds) {
+      const child = loopMap.get(cid);
+      if (!child) {
+        errors.push(`线圈 #${lp.id} 引用了不存在的子线圈 #${cid}`);
+      } else if (!child.parentIds.includes(lp.id)) {
+        errors.push(`父子关系不对称：#${lp.id} 声明子线圈 #${cid}，但 #${cid}.parentIds 未包含 #${lp.id}`);
+      }
+    }
   }
 
+  // Exact 1:1 edge correspondence check (catches deleted/empty loopEdges!)
+  const actualEdgeCounts = new Map<string, number>();
   for (const edge of loopEdges) {
     const p = loopMap.get(edge.parentId);
     const c = loopMap.get(edge.childId);
@@ -444,23 +739,53 @@ export function validateCrochetGraph(
     if (p.roundIndex >= c.roundIndex) {
       errors.push(`Wale 边 (${edge.parentId} -> ${edge.childId}) 违反有向无环约束`);
     }
+    const key = `${edge.parentId}->${edge.childId}`;
+    actualEdgeCounts.set(key, (actualEdgeCounts.get(key) ?? 0) + 1);
   }
 
-  const expectedOpen = loops.filter((l) => l.childIds.length === 0).map((l) => l.id);
-  if (
-    expectedOpen.length !== openLoops.length ||
-    expectedOpen.some((id, idx) => openLoops[idx] !== id)
-  ) {
-    errors.push(`open_loops 集合与未消费活线圈不一致`);
+  let missingEdgeCount = 0;
+  for (const [key, expected] of expectedEdgeCounts.entries()) {
+    const actual = actualEdgeCounts.get(key) ?? 0;
+    if (actual < expected) missingEdgeCount += expected - actual;
+  }
+  if (missingEdgeCount > 0) {
+    errors.push(`loopEdges 缺失 ${missingEdgeCount} 条应存在的 Wale 父子连接边`);
   }
 
+  let extraEdgeCount = 0;
+  for (const [key, actual] of actualEdgeCounts.entries()) {
+    const expected = expectedEdgeCounts.get(key) ?? 0;
+    if (actual > expected) extraEdgeCount += actual - expected;
+  }
+  if (extraEdgeCount > 0) {
+    errors.push(`loopEdges 包含 ${extraEdgeCount} 条与线圈父子列表不对应的多余边`);
+  }
+
+  // Verify Stitch-Mesh face references and polygon vertex counts
   let quadCount = 0;
   let pentagonCount = 0;
   let triangleCount = 0;
+  let invalidFaceCount = 0;
   for (const f of faces) {
+    const expectedVerts = f.kind === 'pentagon' ? 5 : f.kind === 'triangle' ? 3 : 4;
+    if (f.loopIds.length !== expectedVerts || !f.loopIds.every((id) => loopMap.has(id))) {
+      invalidFaceCount++;
+    }
     if (f.kind === 'quad') quadCount++;
     else if (f.kind === 'pentagon') pentagonCount++;
     else triangleCount++;
+  }
+  if (invalidFaceCount > 0) {
+    errors.push(`Stitch-Mesh 中有 ${invalidFaceCount} 个面片顶点数量或引用无效`);
+  }
+
+  const expectedOpen = loops.filter((l) => l.childIds.length === 0).map((l) => l.id);
+  const expectedOpenSet = new Set(expectedOpen);
+  if (
+    expectedOpen.length !== openLoops.length ||
+    openLoops.some((id) => !expectedOpenSet.has(id))
+  ) {
+    errors.push(`open_loops 集合与未消费活线圈不一致`);
   }
 
   const curvatureNet = pentagonCount - triangleCount;
@@ -496,14 +821,20 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
     gauge,
     staggered,
     direction,
+    roundJoinMode = 'spiral',
     openTop = false,
     accents = [],
     referenceMeshPositions,
     carrierOverrides = {},
     stitchOverrides = {},
+    anchorOverrides = {},
   } = opts;
 
-  const sampled = sampleSectionsByArcLength(sections, gauge.rowHeightCm, direction);
+  const startsAtOpenRim = openTop && direction === 'top-down';
+  const crochetMode: CrochetMode = openTop ? 'openVessel' : 'amigurumi';
+  const foundationMode: FoundationMode = startsAtOpenRim ? 'open_chain' : 'magic_ring';
+
+  const sampled = sampleSectionsByArcLength(sections, gauge.rowHeightCm, direction, startsAtOpenRim);
   const sceneScale = 2.2 / Math.max(heightCm, 1); // Normalize 3D viewport height to ~2.2 units
   const rounds: CrochetRound[] = [];
   let stitchGlobalId = 0;
@@ -521,10 +852,15 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
     let targetCount = Math.round(sec.perimeterCm / gauge.stitchWidthCm);
 
     if (r === 0) {
-      // Classic Amigurumi magic ring starts at 6 (or 8 for flatter base)
-      targetCount = sec.perimeterCm > gauge.stitchWidthCm * 7.5 ? 8 : 6;
-    } else if (r === sampled.length - 1 && !openTop) {
-      // Close the top neatly down to 6 stitches; skip redundant trailing 6X if already closed
+      if (startsAtOpenRim) {
+        // Open-rim top-down vessel: start directly with a foundation chain ring matching actual rim circumference
+        targetCount = Math.max(6, targetCount);
+      } else {
+        // Classic Amigurumi magic ring starts at 6 (or 8 for flatter base)
+        targetCount = sec.perimeterCm > gauge.stitchWidthCm * 7.5 ? 8 : 6;
+      }
+    } else if (r === sampled.length - 1 && (!openTop || startsAtOpenRim)) {
+      // Close the final pole neatly down to 6 stitches (either top of closed doll or bottom of top-down open vessel)
       if (prevStitchCount <= 6) {
         continue;
       }
@@ -545,9 +881,8 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
       targetCount,
       r,
       staggered,
+      startsAtOpenRim,
     );
-
-    const { cnText, usText } = formatRoundNotation(operations, actualCount, r);
 
     // Build 3D stitch nodes along the spiral contour
     const stitches: StitchNode[] = [];
@@ -590,8 +925,9 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
     const radialSlopeY = (nextSec.yCm - prevSec.yCm) * sceneScale;
     const radialSlopeR = (nextSec.meanRadiusCm - prevSec.meanRadiusCm) * sceneScale;
 
-    // Slight spiral vertical progression per stitch (except final closing round)
-    const spiralDeltaY = r < sampled.length - 1 ? (yNextScene - yBaseScene) * 0.85 : 0;
+    // Slight spiral vertical progression per stitch in spiral mode; flat horizontal course in joined mode
+    const spiralDeltaY =
+      roundJoinMode === 'joined' || r >= sampled.length - 1 ? 0 : (yNextScene - yBaseScene) * 0.85;
 
     for (let i = 0; i < actualCount; i++) {
       const u = i / actualCount;
@@ -623,13 +959,14 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
       const nHoriz = Math.abs(radialSlopeY) / slopeLen;
       const nVert = -radialSlopeR / slopeLen;
       const nx = rx * nHoriz;
-      const ny = r === 0 ? -0.85 : nVert;
+      const ny = r === 0 && !startsAtOpenRim ? -0.85 : nVert;
       const nz = rz * nHoriz;
       const nLen = Math.hypot(nx, ny, nz) || 1;
 
       const loopId = stitchGlobalId++;
       const overrideColor = carrierOverrides[loopId];
       const heightOp: StitchHeightOp = stitchOverrides[loopId] ?? 'sc';
+      const anchor: StitchAnchor = anchorOverrides[loopId] ?? 'both';
 
       stitches.push({
         id: loopId,
@@ -637,6 +974,7 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
         indexInRound: i,
         kind: expandedKinds[i] ?? 'sc',
         heightOp,
+        anchor,
         position: [x, y, z],
         normal: [nx / nLen, ny / nLen, nz / nLen],
         tangent: [tx, 0, tz],
@@ -647,6 +985,20 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
       });
     }
 
+    const roundAnchor: StitchAnchor =
+      stitches.length > 0 && stitches.every((s) => s.anchor === 'BLO')
+        ? 'BLO'
+        : stitches.length > 0 && stitches.every((s) => s.anchor === 'FLO')
+          ? 'FLO'
+          : 'both';
+
+    // Derive human-readable notation directly from final StitchNodes so heightOp, anchor, joinMode & color overrides stay 100% synced!
+    const { cnText, usText } = formatRoundFromStitches(operations, stitches, r, {
+      foundationMode: r === 0 ? foundationMode : undefined,
+      roundJoinMode,
+      roundAnchor,
+    });
+
     rounds.push({
       roundNumber: r + 1,
       stitchCount: actualCount,
@@ -655,6 +1007,9 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
       meanRadiusScene: sec.meanRadiusCm * sceneScale,
       perimeterCm: sec.perimeterCm,
       color: sec.color,
+      anchor: roundAnchor,
+      joinMode: roundJoinMode,
+      foundationMode: r === 0 ? foundationMode : undefined,
       operations,
       cnText,
       usText,
@@ -796,11 +1151,15 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
     block1_metadata: {
       schemaVersion: 'CSN-v1',
       constructionMode: 'spiral_round',
+      crochetMode,
+      foundationMode,
+      roundJoinMode,
       direction,
       openTop,
       gaugeId: gauge.id,
       carrierOverrides: { ...carrierOverrides },
       stitchOverrides: { ...stitchOverrides },
+      anchorOverrides: { ...anchorOverrides },
       diagnostics,
     },
     block2_structures: {
@@ -813,7 +1172,7 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
     validation,
   };
 
-  return {
+  const result: CrochetPatternResult = {
     title,
     subtitle,
     heightCm,
@@ -832,6 +1191,9 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
     referenceMeshPositions,
     csn,
   };
+
+  result.craftAudit = auditCrochetCraft(result);
+  return result;
 }
 
 export function compilePresetModel(
@@ -842,6 +1204,8 @@ export function compilePresetModel(
   direction: GrowthDirection,
   carrierOverrides?: Record<number, string>,
   stitchOverrides?: Record<number, StitchHeightOp>,
+  roundJoinMode: RoundJoinMode = 'spiral',
+  anchorOverrides?: Record<number, StitchAnchor>,
 ): CrochetPatternResult {
   const sections = profileToCrossSections(preset.profile, heightCm, 84);
   return compileCrochetPattern({
@@ -852,10 +1216,12 @@ export function compilePresetModel(
     gauge,
     staggered,
     direction,
+    roundJoinMode,
     openTop: preset.openTop,
     accents: preset.accents,
     carrierOverrides,
     stitchOverrides,
+    anchorOverrides,
   });
 }
 
@@ -869,6 +1235,8 @@ export function compileParsedMesh(
   openTop: boolean,
   carrierOverrides?: Record<number, string>,
   stitchOverrides?: Record<number, StitchHeightOp>,
+  roundJoinMode: RoundJoinMode = 'spiral',
+  anchorOverrides?: Record<number, StitchAnchor>,
 ): CrochetPatternResult {
   // Rescale sections to requested target heightCm and apply yarnColor
   const baseHeight = parsed.sections[parsed.sections.length - 1]?.yCm || 12;
@@ -890,10 +1258,12 @@ export function compileParsedMesh(
     gauge,
     staggered,
     direction,
+    roundJoinMode,
     openTop,
     referenceMeshPositions: parsed.normalizedPositions,
     carrierOverrides,
     stitchOverrides,
+    anchorOverrides,
   });
 }
 
@@ -901,20 +1271,45 @@ export function compileParsedMesh(
  * Format the entire pattern as clean Markdown text for export/copying.
  */
 export function exportPatternMarkdown(pattern: CrochetPatternResult, std: 'cn' | 'us'): string {
+  const joinLabel =
+    pattern.csn.block1_metadata.roundJoinMode === 'joined'
+      ? '每圈引拔立起（齐平换色）'
+      : '连续螺旋圈钩';
+  const foundationLabel =
+    pattern.csn.block1_metadata.foundationMode === 'open_chain'
+      ? '开放口沿锁针起针成环'
+      : '环形起针一体成型';
+
   const lines: string[] = [
-    `# ${pattern.title} — 钩针一体成型图解`,
+    `# ${pattern.title} — 钩针图解`,
     ``,
     `- **尺寸**: 约高 ${pattern.heightCm} cm × 最大宽 ${pattern.maxWidthCm} cm`,
     `- **线材与钩针**: ${pattern.gauge.label} (${pattern.gauge.hookMm} mm)`,
-    `- **编织方式**: 连续螺旋一体成型 (${pattern.direction === 'bottom-up' ? '自下而上' : '自上而下'}${pattern.staggered ? '，已启用错位加减针' : ''})`,
+    `- **编织方式**: ${foundationLabel} · ${joinLabel}（${pattern.direction === 'bottom-up' ? '自下而上' : '自上而下'}${pattern.staggered ? '，错位加减针' : ''}）`,
     `- **统计**: 共 ${pattern.rounds.length} 圈 / ${pattern.totalStitches} 针 / 约 ${pattern.estimatedYarnMeters} m (${pattern.estimatedYarnGrams} g) / 预计 ${pattern.estimatedMinutes} 分钟`,
     ``,
-    `## 逐圈图解 (${std === 'cn' ? '中文符号：X=短针 V=加针 A=减针' : 'US Notation: sc / inc / dec'})`,
+    `## 逐圈图解 (${std === 'cn' ? '中文符号：X=短针 V=加针 A=减针 T=中长针 F=长针 SL=引拔 BLO=内半针 FLO=外半针' : 'US Notation: sc / inc / dec / hdc / dc / sl st / BLO / FLO'})`,
     ``,
   ];
 
+  // Index actionable Split/Merge construction steps by roundNumber
+  const eventsByRound = new Map<number, string[]>();
+  for (const ev of pattern.csn.block2_structures.events ?? []) {
+    if (ev.kind === 'split' || ev.kind === 'merge') {
+      const list = eventsByRound.get(ev.roundNumber) ?? [];
+      list.push(ev.actionDetail ?? ev.note);
+      eventsByRound.set(ev.roundNumber, list);
+    }
+  }
+
   let lastColor = '';
   for (const rd of pattern.rounds) {
+    const roundEvents = eventsByRound.get(rd.roundNumber);
+    if (roundEvents) {
+      for (const detail of roundEvents) {
+        lines.push(`> **结构节点（R${rd.roundNumber} 前）**：${detail}`);
+      }
+    }
     const colorNote = rd.color !== lastColor ? `  <!-- 换色 ${rd.color} -->` : '';
     const text = std === 'cn' ? rd.cnText : rd.usText;
     const warn = rd.curvatureWarning ? ' ⚠ 曲率较陡' : '';
@@ -927,6 +1322,13 @@ export function exportPatternMarkdown(pattern: CrochetPatternResult, std: 'cn' |
     lines.push(``, `## 配件与收尾建议`, ``);
     for (const n of notes) {
       lines.push(`- ${n}`);
+    }
+  }
+
+  if (pattern.craftAudit && pattern.craftAudit.issues.length > 0) {
+    lines.push(``, `## 工艺自检提醒`, ``);
+    for (const issue of pattern.craftAudit.issues) {
+      lines.push(`- **${issue.title}**：${issue.detail}`);
     }
   }
 

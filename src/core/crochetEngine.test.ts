@@ -5,10 +5,18 @@ import {
   compilePresetModel,
   exportPatternMarkdown,
   formatRoundNotation,
+  getMirroredStitchId,
   scheduleRoundOperations,
+  validateCrochetGraph,
 } from './crochetEngine';
 import { analyzeMeshForCrochet, parseObjTriangles, parseStlTriangles } from './meshParser';
 import { buildSampleObjMesh, PRESET_MODELS, YARN_GAUGES } from './presets';
+import { parseProjectFile, serializeProjectFile } from './projectPersistence';
+import {
+  exportTapestryMarkdown,
+  generateFullCrochetSvg,
+  generateTapestrySvg,
+} from './svgExporter';
 import { BUILTIN_TAPESTRY_MOTIFS, quantizePixelsToTapestry } from './tapestryEngine';
 
 test('scheduleRoundOperations handles magic ring, increases, decreases, and curvature bounds', () => {
@@ -205,5 +213,161 @@ test('CSN v1 Block 1 carrierOverrides and Block 2 stitchOverrides write-back acc
   );
   // Longer dc/hdc stitches increase total yarn consumption
   assert.ok(edited.estimatedYarnMeters >= base.estimatedYarnMeters);
+
+  // P0-1: Manual stitch height & color overrides MUST reflect in cnText, usText, and Markdown!
+  assert.ok(
+    edited.rounds[2].cnText.includes('F') && edited.rounds[2].cnText.includes('T'),
+    `Round 3 cnText must include F and T overrides, got: ${edited.rounds[2].cnText}`,
+  );
+  assert.ok(
+    edited.rounds[2].usText.includes('dc') && edited.rounds[2].usText.includes('hdc'),
+    `Round 3 usText must include dc and hdc overrides, got: ${edited.rounds[2].usText}`,
+  );
+  assert.ok(
+    edited.rounds[2].cnText.includes(overrideHex),
+    `Round 3 cnText must include custom color ${overrideHex}, got: ${edited.rounds[2].cnText}`,
+  );
+  const editedMd = exportPatternMarkdown(edited, 'cn');
+  assert.ok(editedMd.includes('F') && editedMd.includes(overrideHex));
 });
+
+test('P0-2 & P0-3: Standalone full crochet SVG & tapestry SVG/Markdown exports work without DOM and include all rounds', () => {
+  const preset = PRESET_MODELS[0]; // 40-round mushroom
+  const pattern = compilePresetModel(preset, YARN_GAUGES[1], preset.heightCm, true, 'bottom-up');
+  const fullSvg = generateFullCrochetSvg(pattern);
+
+  assert.ok(fullSvg.startsWith('<?xml') && fullSvg.includes('<svg') && fullSvg.includes('</svg>'));
+  assert.ok(fullSvg.includes('R1'), 'Full SVG must include R1');
+  assert.ok(
+    fullSvg.includes(`R${pattern.rounds.length}`),
+    `Full SVG must include final round R${pattern.rounds.length} without truncation`,
+  );
+
+  const tapestry = BUILTIN_TAPESTRY_MOTIFS[0].pattern;
+  const tapMd = exportTapestryMarkdown(tapestry, 'cn');
+  assert.ok(tapMd.includes(tapestry.title));
+  assert.ok(tapMd.includes('Row 1'));
+  const tapSvg = generateTapestrySvg(tapestry);
+  assert.ok(tapSvg.includes('<svg') && tapSvg.includes('</svg>') && tapSvg.includes(tapestry.title));
+});
+
+test('P0-4: validateCrochetGraph rejects empty loopEdges and missing parent/child links', () => {
+  const preset = PRESET_MODELS[0];
+  const pattern = compilePresetModel(preset, YARN_GAUGES[1], preset.heightCm, true, 'bottom-up');
+  const { loops, faces, openLoops } = pattern.csn.block2_structures;
+
+  // Stripping all loopEdges must FAIL validation
+  const brokenEmptyEdges = validateCrochetGraph(loops, [], faces, openLoops);
+  assert.equal(brokenEmptyEdges.valid, false, 'Empty loopEdges must fail strict DAG validation');
+  assert.ok(brokenEmptyEdges.errors.length > 0);
+});
+
+test('P0-5: Open-top vessel crocheted top-down starts with full-circumference open chain ring instead of 6-stitch magic ring', () => {
+  const vase = PRESET_MODELS.find((p) => p.openTop);
+  assert.ok(vase, 'Must have an open-top vessel preset');
+
+  const topDownVase = compilePresetModel(vase, YARN_GAUGES[1], vase.heightCm, true, 'top-down');
+  assert.equal(topDownVase.csn.validation.valid, true, topDownVase.csn.validation.errors.join('; '));
+  assert.equal(topDownVase.rounds[0].foundationMode, 'open_chain');
+  assert.ok(
+    topDownVase.rounds[0].stitchCount >= 20,
+    `Top-down open vessel rim should start with >=20 stitches, got ${topDownVase.rounds[0].stitchCount}`,
+  );
+  assert.ok(topDownVase.rounds[0].cnText.includes('锁针起针'));
+  assert.ok(topDownVase.rounds[0].usText.includes('ch'));
+});
+
+test('P0-6: .hookflow project file serialization and parsing round-trips cleanly', () => {
+  const raw = serializeProjectFile({
+    sourceKind: 'preset',
+    selectedPresetId: 'mushroom',
+    selectedBenchmarkId: null,
+    editableProfile: PRESET_MODELS[0].profile,
+    customTitle: '红白斑点小蘑菇',
+    customSubtitle: 'Mushroom',
+    openTop: false,
+    meshColor: '#3B5582',
+    gaugeId: YARN_GAUGES[1].id,
+    heightCm: 13.5,
+    staggered: false,
+    direction: 'top-down',
+    roundJoinMode: 'joined',
+    notation: 'us',
+    carrierOverrides: { 42: '#2E4A8F' },
+    stitchOverrides: { 42: 'dc' },
+    anchorOverrides: { 42: 'BLO', 43: 'FLO' },
+  });
+  const parsed = parseProjectFile(raw);
+  assert.equal(parsed.heightCm, 13.5);
+  assert.equal(parsed.direction, 'top-down');
+  assert.equal(parsed.roundJoinMode, 'joined');
+  assert.equal(parsed.carrierOverrides[42], '#2E4A8F');
+  assert.equal(parsed.stitchOverrides[42], 'dc');
+  assert.equal(parsed.anchorOverrides?.[42], 'BLO');
+  assert.equal(parsed.anchorOverrides?.[43], 'FLO');
+});
+
+test('M2-1: Joined rounds emit flat horizontal 3D rings, turning chain + slip-stitch notation, and JIS SVG markers', () => {
+  const preset = PRESET_MODELS[0];
+  const joined = compilePresetModel(
+    preset,
+    YARN_GAUGES[1],
+    preset.heightCm,
+    true,
+    'bottom-up',
+    {},
+    {},
+    'joined',
+  );
+  assert.equal(joined.csn.block1_metadata.roundJoinMode, 'joined');
+  assert.equal(joined.csn.validation.valid, true);
+
+  // Round 3 stitches must sit on a flat horizontal plane (no helical rise)
+  const r3 = joined.rounds[2];
+  assert.equal(r3.joinMode, 'joined');
+  const ys = r3.stitches.map((s) => s.position[1]);
+  assert.ok(Math.max(...ys) - Math.min(...ys) < 1e-6, 'Joined round stitches must have uniform Y');
+  assert.ok(r3.cnText.includes('起1锁针') && r3.cnText.includes('首针引拔'), `Got: ${r3.cnText}`);
+  assert.ok(r3.usText.includes('ch 1,') && r3.usText.includes('sl st to join'), `Got: ${r3.usText}`);
+
+  const svg = generateFullCrochetSvg(joined);
+  assert.ok(svg.includes('<ellipse') && svg.includes('引拔立起圈钩'));
+});
+
+test('M2-1 & M2-3: BLO/FLO anchors and symmetric mirror helper sync cleanly across notation and SVG', () => {
+  const preset = PRESET_MODELS[0];
+  const base = compilePresetModel(preset, YARN_GAUGES[1], preset.heightCm, true, 'bottom-up');
+  const r4 = base.rounds[3];
+  const firstId = r4.stitches[0].id;
+  const mirrorId = getMirroredStitchId(r4, firstId);
+  assert.ok(mirrorId !== null && mirrorId !== firstId, 'Mirror stitch ID should be opposite across round');
+
+  // Apply whole-round FLO to R4 and single-stitch BLO to R5[0]
+  const r5First = base.rounds[4].stitches[0].id;
+  const anchorMap: Record<number, 'BLO' | 'FLO'> = { [r5First]: 'BLO' };
+  for (const st of r4.stitches) {
+    anchorMap[st.id] = 'FLO';
+  }
+  const edited = compilePresetModel(
+    preset,
+    YARN_GAUGES[1],
+    preset.heightCm,
+    true,
+    'bottom-up',
+    {},
+    {},
+    'spiral',
+    anchorMap,
+  );
+  assert.equal(edited.rounds[3].anchor, 'FLO');
+  assert.ok(edited.rounds[3].cnText.startsWith('FLO'), `Whole-round FLO prefix missing: ${edited.rounds[3].cnText}`);
+  assert.ok(edited.rounds[3].usText.startsWith('FLO'), `Whole-round US FLO prefix missing: ${edited.rounds[3].usText}`);
+  assert.ok(edited.rounds[4].cnText.includes('(BLO)'), `Single-stitch BLO token missing: ${edited.rounds[4].cnText}`);
+
+  const svg = generateFullCrochetSvg(edited);
+  assert.ok(svg.includes('#B86B22'), 'FLO arc stroke should appear in full SVG export');
+  assert.ok(svg.includes('#2E4A8F'), 'BLO arc stroke should appear in full SVG export');
+});
+
+
 

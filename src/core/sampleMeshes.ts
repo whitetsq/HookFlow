@@ -333,9 +333,9 @@ export function buildStandingBearObj(): string {
 export const BENCHMARK_MESHES: BenchmarkMeshDescriptor[] = [
   {
     id: 'branching-bunny',
-    name: '双耳分叉小兔',
+    name: '双耳小兔',
     filename: 'BranchingBunny.obj',
-    badge: '分叉 Split',
+    badge: '双耳分叉',
     heightCm: 15,
     defaultColor: '#D6B89C',
     openTop: false,
@@ -343,9 +343,9 @@ export const BENCHMARK_MESHES: BenchmarkMeshDescriptor[] = [
   },
   {
     id: 'handled-mug',
-    name: '带把马克杯 (亏格1)',
+    name: '带把马克杯',
     filename: 'HandledMug.obj',
-    badge: '分叉+合流',
+    badge: '杯身+把手',
     heightCm: 12,
     defaultColor: '#3B5582',
     openTop: true,
@@ -353,9 +353,9 @@ export const BENCHMARK_MESHES: BenchmarkMeshDescriptor[] = [
   },
   {
     id: 'standing-bear',
-    name: '双腿双耳小熊',
+    name: '站立小熊',
     filename: 'StandingBear.obj',
-    badge: '双腿合流+双耳分叉',
+    badge: '双腿+双耳',
     heightCm: 16,
     defaultColor: '#B87B4B',
     openTop: false,

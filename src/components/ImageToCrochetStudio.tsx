@@ -5,11 +5,15 @@ import type { AIProfileAnalysis, NotationStandard, TapestryPattern } from '../co
 
 interface ImageToCrochetStudioProps {
   notation: NotationStandard;
+  tapestryPattern: TapestryPattern;
+  onTapestryPatternChange: (next: TapestryPattern) => void;
   onApplyAIProfileTo3D: (analysis: AIProfileAnalysis) => void;
 }
 
 export const ImageToCrochetStudio: React.FC<ImageToCrochetStudioProps> = ({
   notation,
+  tapestryPattern,
+  onTapestryPatternChange,
   onApplyAIProfileTo3D,
 }) => {
   const [subMode, setSubMode] = useState<'tapestry' | 'vision3d'>('tapestry');
@@ -20,7 +24,6 @@ export const ImageToCrochetStudio: React.FC<ImageToCrochetStudioProps> = ({
   const [uploadedImgName, setUploadedImgName] = useState<string>('');
   const [gridWidth, setGridWidth] = useState<number>(24);
   const [colorCount, setColorCount] = useState<number>(4);
-  const [tapestryPattern, setTapestryPattern] = useState<TapestryPattern>(BUILTIN_TAPESTRY_MOTIFS[0].pattern);
   const [activeRowNumber, setActiveRowNumber] = useState<number>(1);
   const [copiedTapestry, setCopiedTapestry] = useState(false);
 
@@ -59,18 +62,18 @@ export const ImageToCrochetStudio: React.FC<ImageToCrochetStudioProps> = ({
         colorCount,
         uploadedImgName || '自定义提花图解',
       );
-      setTapestryPattern(compiled);
+      onTapestryPatternChange(compiled);
       setActiveRowNumber(1);
     };
     img.src = uploadedImgUrl;
-  }, [uploadedImgUrl, uploadedImgName, gridWidth, colorCount]);
+  }, [uploadedImgUrl, uploadedImgName, gridWidth, colorCount, onTapestryPatternChange]);
 
   const handleSelectBuiltinMotif = (motifId: string) => {
     const found = BUILTIN_TAPESTRY_MOTIFS.find((m) => m.id === motifId);
     if (!found) return;
     setUploadedImgUrl(null);
     setSelectedMotifId(motifId);
-    setTapestryPattern(found.pattern);
+    onTapestryPatternChange(found.pattern);
     setActiveRowNumber(1);
   };
 
@@ -415,7 +418,7 @@ export const ImageToCrochetStudio: React.FC<ImageToCrochetStudioProps> = ({
             <div>
               <h2 className="text-sm font-semibold text-[#18181B]">上传参考照片或描述目标造型</h2>
               <p className="text-xs text-[#646460] mt-1">
-                不同于纯 LLM 直接手写易错针数，这里只让视觉模型输出 3D 参数化截面轮廓与色段，再交给本工坊的几何引擎计算 100% 精确的逐圈图解。
+                不同于纯大模型直接手写易错针数，这里只让视觉模型输出 3D 参数化截面轮廓与色段，再交给本工坊的几何引擎根据针距自动计算逐圈图解。
               </p>
             </div>
 
@@ -514,7 +517,7 @@ export const ImageToCrochetStudio: React.FC<ImageToCrochetStudioProps> = ({
                     onClick={() => onApplyAIProfileTo3D(visionResult)}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2E4A8F] text-white text-xs font-medium hover:bg-[#243B73] transition-colors whitespace-nowrap"
                   >
-                    <span>导入 3D 工坊生成精确图解</span>
+                    <span>导入 3D 工坊生成逐圈图解</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -556,7 +559,7 @@ export const ImageToCrochetStudio: React.FC<ImageToCrochetStudioProps> = ({
               <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-4">
                 <h3 className="text-sm font-semibold text-[#18181B]">AI 形态解构结果将显示在此处</h3>
                 <p className="text-xs text-[#646460] mt-1.5 max-w-md leading-relaxed">
-                  上传一张照片或输入简短文字（例如「草莓牛奶盒造型笔筒」或「圆滚滚绿色小青蛙」），系统会提取规范的 3D 回转轮廓点与换色区间，随后由本地确定性引擎编译出针数零误差的 3D 纱线图解。
+                  上传一张照片或输入简短文字（例如「草莓牛奶盒造型笔筒」或「圆滚滚绿色小青蛙」），系统会提取规范的 3D 回转轮廓点与换色区间，随后由本地引擎编译出自动校验针数一致性的 3D 纱线图解。
                 </p>
               </div>
             )}

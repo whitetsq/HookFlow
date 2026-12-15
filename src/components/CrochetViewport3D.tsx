@@ -13,6 +13,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -227,7 +228,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
   onSelectLoopId,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const [dockOpen, setDockOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [showSpiralPath, setShowSpiralPath] = useState(false);
   const [showWireframe, setShowWireframe] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -1245,8 +1246,8 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
             className="mt-1 pt-1 border-t border-[#ECECE6] flex flex-wrap items-center gap-x-2 text-[11px] font-mono tabular-nums text-[#3F3F46]"
             data-testid="pbd-error-readout"
           >
-            <span className="font-semibold text-[#3E6B5C]">PBD 物理松弛</span>
-            <span>平均偏差 {pbdSimulation.meanErrorMm}mm</span>
+            <span className="font-semibold text-[#3E6B5C]">形态松弛预览</span>
+            <span>模拟位移 {pbdSimulation.meanErrorMm}mm</span>
             <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
             <span>最大 {pbdSimulation.maxErrorMm}mm</span>
             <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
@@ -1255,184 +1256,189 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
         )}
       </div>
 
-      {/* Collapsible Unified Bottom Control Dock (Zero Mid-Side Occlusion) */}
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 w-[min(94%,740px)] flex flex-col items-center">
-        <button
-          type="button"
-          onClick={() => setDockOpen((v) => !v)}
-          aria-expanded={dockOpen}
-          className="mb-1.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#FFFFFF]/95 border border-[#E2E2DC] text-xs font-medium text-[#3F3F46] hover:text-[#18181B] transition-colors shadow-xs whitespace-nowrap"
-        >
-          {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-          <span>{dockOpen ? '收起视图控制' : '展开逐圈控制'}</span>
-        </button>
-
-        {dockOpen && (
-          <div className="w-full bg-[#FFFFFF]/96 border border-[#E2E2DC] rounded-xl px-4 py-3 shadow-sm flex flex-col gap-2.5">
-            {/* Row 1: Play + Round Scrubber */}
-            <div className="flex items-center gap-3">
+      {/* Sleek 1-Row Default Bottom Control Dock + Collapsible Display Settings Tray */}
+      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 w-[min(96%,760px)] flex flex-col items-center gap-1.5">
+        {settingsOpen && (
+          <div
+            data-testid="viewport-display-settings"
+            className="w-full bg-[#FFFFFF]/96 border border-[#E2E2DC] rounded-xl px-3.5 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
-                onClick={() => {
-                  if (!isPlaying && activeRound >= pattern.rounds.length) {
-                    onActiveRoundChange(1);
-                  }
-                  setIsPlaying((p) => !p);
-                }}
-                aria-label={isPlaying ? '暂停逐圈生长动画' : '播放逐圈生长动画'}
-                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#2E4A8F] text-white hover:bg-[#243B73] transition-colors shrink-0"
+                onClick={onToggleHighlightStitchTypes}
+                aria-pressed={highlightStitchTypes}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  highlightStitchTypes
+                    ? 'bg-[#2E4A8F] text-white'
+                    : 'bg-[#F3F3EE] text-[#3F3F46] hover:bg-[#E8E8E1]'
+                }`}
               >
-                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>针法高亮</span>
               </button>
 
-              <label htmlFor="round-scrubber" className="text-xs font-medium text-[#3F3F46] whitespace-nowrap">
-                逐圈进度
-              </label>
-              <input
-                id="round-scrubber"
-                type="range"
-                min={1}
-                max={pattern.rounds.length}
-                value={activeRound}
-                onChange={(e) => {
-                  setIsPlaying(false);
-                  onActiveRoundChange(Number(e.target.value));
-                }}
-                className="flex-1 accent-[#2E4A8F] cursor-pointer"
-              />
-              <span className="text-xs font-mono tabular-nums text-[#18181B] w-14 text-right shrink-0">
-                R{activeRound}/{pattern.rounds.length}
-              </span>
+              <button
+                type="button"
+                onClick={onTogglePhysicsRelaxed}
+                aria-pressed={physicsRelaxed}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  physicsRelaxed
+                    ? 'bg-[#3E6B5C] text-white'
+                    : 'bg-[#F3F3EE] text-[#3F3F46] hover:bg-[#E8E8E1]'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>形态松弛预览</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowSpiralPath((v) => !v)}
+                aria-pressed={showSpiralPath}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  showSpiralPath
+                    ? 'bg-[#2E4A8F] text-white'
+                    : 'bg-[#F3F3EE] text-[#3F3F46] hover:bg-[#E8E8E1]'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>螺旋线</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowWireframe((v) => !v)}
+                aria-pressed={showWireframe}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  showWireframe
+                    ? 'bg-[#2E4A8F] text-white'
+                    : 'bg-[#F3F3EE] text-[#3F3F46] hover:bg-[#E8E8E1]'
+                }`}
+              >
+                <Grid className="w-3.5 h-3.5" />
+                <span>等值线</span>
+              </button>
             </div>
 
-            {/* Row 2: Primary Render Mode Switch + Visual Overlays & Camera Presets */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#ECECE6]">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {/* Segmented Mode Switch: Realistic Interlocking Yarn vs Interactive 3D Topology Graph */}
-                <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md shrink-0">
-                  <button
-                    type="button"
-                    data-testid="viewport-mode-yarn"
-                    onClick={() => onViewModeChange('yarn')}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
-                      viewMode === 'yarn'
-                        ? 'bg-white text-[#18181B] shadow-2xs'
-                        : 'text-[#52525B] hover:text-[#18181B]'
-                    }`}
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>实体毛线</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="viewport-mode-topology3d"
-                    onClick={() => onViewModeChange('topology3d')}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
-                      viewMode === 'topology3d'
-                        ? 'bg-[#2E4A8F] text-white shadow-2xs'
-                        : 'text-[#52525B] hover:text-[#18181B]'
-                    }`}
-                  >
-                    <GitBranch className="w-3.5 h-3.5" />
-                    <span>3D 拓扑图</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onToggleHighlightStitchTypes}
-                  aria-pressed={highlightStitchTypes}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    highlightStitchTypes
-                      ? 'bg-[#2E4A8F] text-white'
-                      : 'bg-[#F3F3EE] text-[#3F3F46] hover:bg-[#E8E8E1]'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>针法高亮</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onTogglePhysicsRelaxed}
-                  aria-pressed={physicsRelaxed}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    physicsRelaxed
-                      ? 'bg-[#3E6B5C] text-white'
-                      : 'bg-[#F3F3EE] text-[#3F3F46] hover:bg-[#E8E8E1]'
-                  }`}
-                >
-                  <Activity className="w-3.5 h-3.5" />
-                  <span>物理松弛</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowSpiralPath((v) => !v)}
-                  aria-pressed={showSpiralPath}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    showSpiralPath
-                      ? 'bg-[#2E4A8F] text-white'
-                      : 'bg-[#F3F3EE] text-[#3F3F46] hover:bg-[#E8E8E1]'
-                  }`}
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>螺旋线</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowWireframe((v) => !v)}
-                  aria-pressed={showWireframe}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    showWireframe
-                      ? 'bg-[#2E4A8F] text-white'
-                      : 'bg-[#F3F3EE] text-[#3F3F46] hover:bg-[#E8E8E1]'
-                  }`}
-                >
-                  <Grid className="w-3.5 h-3.5" />
-                  <span>等值线</span>
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => sceneControllerRef.current?.setCameraPreset('iso')}
-                  className="px-2 py-1 text-xs text-[#52525B] hover:text-[#18181B] hover:bg-[#F3F3EE] rounded-md transition-colors whitespace-nowrap"
-                >
-                  透视
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sceneControllerRef.current?.setCameraPreset('front')}
-                  className="px-2 py-1 text-xs text-[#52525B] hover:text-[#18181B] hover:bg-[#F3F3EE] rounded-md transition-colors whitespace-nowrap"
-                >
-                  正视
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sceneControllerRef.current?.setCameraPreset('top')}
-                  className="px-2 py-1 text-xs text-[#52525B] hover:text-[#18181B] hover:bg-[#F3F3EE] rounded-md transition-colors whitespace-nowrap"
-                >
-                  俯视
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPlaying(false);
-                    onActiveRoundChange(pattern.rounds.length);
-                    sceneControllerRef.current?.setCameraPreset('iso');
-                  }}
-                  aria-label="重置视图"
-                  className="p-1 text-[#52525B] hover:text-[#18181B] hover:bg-[#F3F3EE] rounded-md transition-colors"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => sceneControllerRef.current?.setCameraPreset('iso')}
+                className="px-2 py-1 text-xs text-[#52525B] hover:text-[#18181B] hover:bg-[#F3F3EE] rounded-md transition-colors whitespace-nowrap"
+              >
+                透视
+              </button>
+              <button
+                type="button"
+                onClick={() => sceneControllerRef.current?.setCameraPreset('front')}
+                className="px-2 py-1 text-xs text-[#52525B] hover:text-[#18181B] hover:bg-[#F3F3EE] rounded-md transition-colors whitespace-nowrap"
+              >
+                正视
+              </button>
+              <button
+                type="button"
+                onClick={() => sceneControllerRef.current?.setCameraPreset('top')}
+                className="px-2 py-1 text-xs text-[#52525B] hover:text-[#18181B] hover:bg-[#F3F3EE] rounded-md transition-colors whitespace-nowrap"
+              >
+                俯视
+              </button>
             </div>
           </div>
         )}
+
+        <div className="w-full bg-[#FFFFFF]/96 border border-[#E2E2DC] rounded-xl px-3 py-2 shadow-sm flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (!isPlaying && activeRound >= pattern.rounds.length) {
+                onActiveRoundChange(1);
+              }
+              setIsPlaying((p) => !p);
+            }}
+            aria-label={isPlaying ? '暂停逐圈生长动画' : '播放逐圈生长动画'}
+            className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-[#2E4A8F] text-white hover:bg-[#243B73] transition-colors shrink-0"
+          >
+            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+          </button>
+
+          <input
+            id="round-scrubber"
+            aria-label="逐圈进度"
+            type="range"
+            min={1}
+            max={pattern.rounds.length}
+            value={activeRound}
+            onChange={(e) => {
+              setIsPlaying(false);
+              onActiveRoundChange(Number(e.target.value));
+            }}
+            className="flex-1 min-w-[68px] accent-[#2E4A8F] cursor-pointer"
+          />
+
+          <span className="text-xs font-mono tabular-nums text-[#18181B] shrink-0">
+            R{activeRound}/{pattern.rounds.length}
+          </span>
+
+          <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md shrink-0">
+            <button
+              type="button"
+              data-testid="viewport-mode-yarn"
+              onClick={() => onViewModeChange('yarn')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+                viewMode === 'yarn'
+                  ? 'bg-white text-[#18181B] shadow-2xs'
+                  : 'text-[#52525B] hover:text-[#18181B]'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>实体毛线</span>
+            </button>
+            <button
+              type="button"
+              data-testid="viewport-mode-topology3d"
+              onClick={() => onViewModeChange('topology3d')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+                viewMode === 'topology3d'
+                  ? 'bg-[#2E4A8F] text-white shadow-2xs'
+                  : 'text-[#52525B] hover:text-[#18181B]'
+              }`}
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              <span>3D 拓扑图</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            data-testid="viewport-settings-toggle"
+            onClick={() => setSettingsOpen((v) => !v)}
+            aria-expanded={settingsOpen}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              settingsOpen || highlightStitchTypes || physicsRelaxed || showSpiralPath || showWireframe
+                ? 'bg-[#2E4A8F]/10 text-[#2E4A8F]'
+                : 'bg-[#F3F3EE] text-[#3F3F46] hover:bg-[#E8E8E1]'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">显示设置</span>
+            {settingsOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              onActiveRoundChange(pattern.rounds.length);
+              sceneControllerRef.current?.setCameraPreset('iso');
+            }}
+            aria-label="重置视图"
+            title="重置视图"
+            className="p-1.5 text-[#52525B] hover:text-[#18181B] hover:bg-[#F3F3EE] rounded-md transition-colors shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
     </div>
   );

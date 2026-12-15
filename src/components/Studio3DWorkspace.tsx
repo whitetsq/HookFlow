@@ -1,5 +1,21 @@
 import React, { useRef, useState } from 'react';
-import { AlertTriangle, Box, FileUp, GitBranch, Layers, ListOrdered } from 'lucide-react';
+import {
+  AlertTriangle,
+  Box,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  FileUp,
+  FolderOpen,
+  GitBranch,
+  Layers,
+  ListOrdered,
+  Redo2,
+  Save,
+  Undo2,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { CircularSymbolChart } from './CircularSymbolChart';
 import { CrochetViewport3D, type ViewportRenderMode } from './CrochetViewport3D';
 import { SilhouetteEditor } from './SilhouetteEditor';
@@ -7,12 +23,15 @@ import { TopologyGraphView } from './TopologyGraphView';
 import { PRESET_MODELS, YARN_GAUGES } from '../core/presets';
 import { BENCHMARK_MESHES } from '../core/sampleMeshes';
 import type {
+  CraftAuditIssue,
   CrochetPatternResult,
   GrowthDirection,
   NotationStandard,
   ParsedMeshSummary,
   PBDSimulationResult,
   ProfileControlPoint,
+  RoundJoinMode,
+  StitchAnchor,
   StitchHeightOp,
   YarnGauge,
 } from '../core/types';
@@ -41,6 +60,8 @@ interface Studio3DWorkspaceProps {
   onToggleStaggered: () => void;
   direction: GrowthDirection;
   onDirectionChange: (dir: GrowthDirection) => void;
+  roundJoinMode: RoundJoinMode;
+  onRoundJoinModeChange: (mode: RoundJoinMode) => void;
   notation: NotationStandard;
   onNotationChange: (std: NotationStandard) => void;
   pattern: CrochetPatternResult;
@@ -51,9 +72,27 @@ interface Studio3DWorkspaceProps {
   onActiveRoundChange: (round: number) => void;
   carrierOverrides: Record<number, string>;
   stitchOverrides: Record<number, StitchHeightOp>;
-  onSetLoopColor: (loopId: number, hex: string | null) => void;
-  onSetLoopHeightOp: (loopId: number, op: StitchHeightOp) => void;
+  anchorOverrides: Record<number, StitchAnchor>;
+  onSetLoopColor: (loopId: number, hex: string | null, mirror?: boolean) => void;
+  onSetLoopHeightOp: (loopId: number, op: StitchHeightOp, mirror?: boolean) => void;
+  onSetLoopAnchor: (loopId: number, anchor: StitchAnchor, mirror?: boolean) => void;
+  onBatchRoundColor: (roundNumber: number, hex: string | null) => void;
+  onBatchRoundHeightOp: (roundNumber: number, op: StitchHeightOp) => void;
+  onBatchRoundAnchor: (roundNumber: number, anchor: StitchAnchor) => void;
+  onApplyCraftQuickFix: (issue: CraftAuditIssue) => void;
   onClearAllOverrides: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onSaveProjectFile: () => void;
+  onOpenProjectFile: (file: File) => void;
+  workspaceNotice: {
+    kind: 'info' | 'warning' | 'error';
+    text: string;
+    canUndoAction?: boolean;
+  } | null;
+  onDismissNotice: () => void;
 }
 
 const MESH_YARN_COLORS = [
@@ -89,6 +128,8 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   onToggleStaggered,
   direction,
   onDirectionChange,
+  roundJoinMode,
+  onRoundJoinModeChange,
   notation,
   onNotationChange,
   pattern,
@@ -99,15 +140,32 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   onActiveRoundChange,
   carrierOverrides,
   stitchOverrides,
+  anchorOverrides,
   onSetLoopColor,
   onSetLoopHeightOp,
+  onSetLoopAnchor,
+  onBatchRoundColor,
+  onBatchRoundHeightOp,
+  onBatchRoundAnchor,
+  onApplyCraftQuickFix,
   onClearAllOverrides,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onSaveProjectFile,
+  onOpenProjectFile,
+  workspaceNotice,
+  onDismissNotice,
 }) => {
   const [rightTab, setRightTab] = useState<'text' | 'chart' | 'dag'>('text');
   const [viewportMode, setViewportMode] = useState<ViewportRenderMode>('yarn');
   const [selectedLoopId, setSelectedLoopId] = useState<number | null>(null);
   const [highlightStitchTypes, setHighlightStitchTypes] = useState(false);
+  const [auditExpanded, setAuditExpanded] = useState(false);
+  const [branchStepsExpanded, setBranchStepsExpanded] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const projectInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleSelectLoopFrom3D = (loopId: number) => {
     setSelectedLoopId(loopId);
@@ -131,7 +189,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col gap-5">
-      {/* Compact Workspace Summary Strip (Zero-Pill Clean Metadata) */}
+      {/* Compact Workspace Summary Strip (Zero-Pill Clean Metadata + Project Actions) */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-4 border-b border-[#E2E2DC]">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 className="text-xl font-semibold tracking-tight text-[#18181B]">
@@ -140,29 +198,123 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
           <span className="text-xs text-[#646460]">{pattern.subtitle}</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#52525B] font-mono tabular-nums">
-          <span>
-            <strong className="text-[#18181B]">{pattern.rounds.length}</strong> 圈
-          </span>
-          <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
-          <span>
-            <strong className="text-[#18181B]">{pattern.totalStitches}</strong> 针
-          </span>
-          <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
-          <span>
-            约 <strong className="text-[#18181B]">{pattern.estimatedYarnMeters}m</strong> ({pattern.estimatedYarnGrams}g)
-          </span>
-          <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
-          <span>
-            预计 <strong className="text-[#18181B]">{pattern.estimatedMinutes}</strong> 分钟
-          </span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[#52525B]">
+          <div className="flex items-center gap-x-2.5 font-mono tabular-nums">
+            <span>
+              <strong className="text-[#18181B]">{pattern.rounds.length}</strong> 圈
+            </span>
+            <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+            <span>
+              <strong className="text-[#18181B]">{pattern.totalStitches}</strong> 针
+            </span>
+            <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+            <span>
+              约 <strong className="text-[#18181B]">{pattern.estimatedYarnMeters}m</strong> ({pattern.estimatedYarnGrams}g)
+            </span>
+            <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+            <span>
+              预计 <strong className="text-[#18181B]">{pattern.estimatedMinutes}</strong> 分钟
+            </span>
+          </div>
+
+          <span aria-hidden="true" className="hidden sm:inline text-[#D4D4CC]">|</span>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="撤销 (Ctrl+Z)"
+              aria-label="撤销"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[#3F3F46] hover:bg-[#ECECE6] disabled:opacity-35 disabled:hover:bg-transparent transition-colors whitespace-nowrap"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">撤销</span>
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="重做 (Ctrl+Y)"
+              aria-label="重做"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[#3F3F46] hover:bg-[#ECECE6] disabled:opacity-35 disabled:hover:bg-transparent transition-colors whitespace-nowrap"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">重做</span>
+            </button>
+
+            <input
+              ref={projectInputRef}
+              type="file"
+              accept=".hookflow,.json"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onOpenProjectFile(f);
+                e.target.value = '';
+              }}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => projectInputRef.current?.click()}
+              title="打开 .hookflow 工程文件"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[#3F3F46] hover:bg-[#ECECE6] transition-colors whitespace-nowrap"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>打开</span>
+            </button>
+            <button
+              type="button"
+              onClick={onSaveProjectFile}
+              title="保存 .hookflow 工程文件"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[#3F3F46] hover:bg-[#ECECE6] transition-colors whitespace-nowrap"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>保存工程</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Main 3-Column Studio Grid: Controls (3) | 3D Viewport Anchor (5) | Pattern & Chart (4) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Column 1: Input Source & Crochet Physics Parameters */}
-        <aside className="lg:col-span-3 bg-white border border-[#E2E2DC] rounded-xl p-4 flex flex-col gap-4 lg:max-h-[calc(100vh-148px)] lg:overflow-y-auto">
+      {workspaceNotice && (
+        <div
+          role={workspaceNotice.kind === 'error' ? 'alert' : 'status'}
+          data-testid="workspace-notice"
+          className={`flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2 text-xs ${
+            workspaceNotice.kind === 'error'
+              ? 'bg-[#FDF2F2] border-[#F2C6C6] text-[#9B2C2C]'
+              : workspaceNotice.kind === 'warning'
+                ? 'bg-[#FDF8EE] border-[#EBD5A7] text-[#7D4E15]'
+                : 'bg-[#F5F7FA] border-[#D8E0EE] text-[#2E4A8F]'
+          }`}
+        >
+          <span>{workspaceNotice.text}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {workspaceNotice.canUndoAction && canUndo && (
+              <button
+                type="button"
+                onClick={onUndo}
+                className="px-2 py-0.5 rounded bg-white border border-current/25 font-medium hover:opacity-85 transition-opacity whitespace-nowrap"
+              >
+                撤销恢复
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onDismissNotice}
+              aria-label="关闭提示"
+              className="p-0.5 rounded hover:bg-black/5 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main 3-Column Studio Grid: Controls (276px) | Dominant 3D Viewport (>52%) | Pattern & Chart (348px) */}
+      <div className="grid grid-cols-1 lg:grid-cols-[276px_minmax(0,1fr)_348px] gap-5 items-start">
+        {/* Column 1: Input Source & Crochet Parameters */}
+        <aside className="bg-white border border-[#E2E2DC] rounded-xl p-4 flex flex-col gap-4 lg:max-h-[calc(100vh-148px)] lg:overflow-y-auto">
           {/* Model Presets */}
           <div>
             <h2 className="text-xs font-semibold text-[#18181B] mb-2.5">选择内置玩偶 / 器皿造型</h2>
@@ -190,10 +342,10 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* 3D Mesh (.obj / .stl) Upload & Multi-Branch Geodesic Benchmark Meshes */}
+          {/* 3D Mesh (.obj / .stl) Upload & Multi-Branch Models */}
           <div className="pt-4 border-t border-[#ECECE6] flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold text-[#18181B]">3D 网格测地分叉求解</h2>
+              <h2 className="text-xs font-semibold text-[#18181B]">导入 3D 模型</h2>
               <span className="text-[11px] font-mono text-[#71717A]">.OBJ / .STL</span>
             </div>
 
@@ -364,6 +516,32 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               </div>
             </div>
 
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-[#52525B]">圈接方式</span>
+              <div className="inline-flex p-0.5 bg-[#EFEFEA] rounded-md">
+                <button
+                  type="button"
+                  data-testid="join-mode-spiral"
+                  onClick={() => onRoundJoinModeChange('spiral')}
+                  className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    roundJoinMode === 'spiral' ? 'bg-white text-[#18181B] shadow-2xs' : 'text-[#52525B]'
+                  }`}
+                >
+                  连续螺旋
+                </button>
+                <button
+                  type="button"
+                  data-testid="join-mode-joined"
+                  onClick={() => onRoundJoinModeChange('joined')}
+                  className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    roundJoinMode === 'joined' ? 'bg-white text-[#18181B] shadow-2xs' : 'text-[#52525B]'
+                  }`}
+                >
+                  引拔立起
+                </button>
+              </div>
+            </div>
+
             <div className="flex flex-col gap-2 pt-1">
               <label className="flex items-center justify-between text-xs text-[#3F3F46] cursor-pointer">
                 <span>错位加减针（消除六边棱角）</span>
@@ -389,7 +567,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
         </aside>
 
         {/* Column 2: Dominant 3D Yarn & Interactive 3D Topology Viewport Anchor */}
-        <section className="lg:col-span-5 lg:sticky lg:top-16 flex flex-col">
+        <section className="lg:sticky lg:top-16 flex flex-col min-w-0">
           <CrochetViewport3D
             pattern={pattern}
             pbdSimulation={pbdSimulation}
@@ -410,7 +588,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
         </section>
 
         {/* Column 3: Synchronized Pattern Instructions & Circular Symbol Chart */}
-        <section className="lg:col-span-4 bg-white border border-[#E2E2DC] rounded-xl p-4 flex flex-col gap-3.5 lg:h-[calc(100vh-148px)] lg:min-h-[560px] lg:max-h-[720px]">
+        <section className="bg-white border border-[#E2E2DC] rounded-xl p-4 flex flex-col gap-3.5 lg:h-[calc(100vh-148px)] lg:min-h-[560px] lg:max-h-[720px] min-w-0">
           {/* Output View Tabs + CN/US Notation Switch */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#ECECE6]">
             <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-lg">
@@ -442,7 +620,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                 }`}
               >
                 <GitBranch className="w-3.5 h-3.5" />
-                <span>拓扑图 DAG</span>
+                <span>针目拓扑</span>
               </button>
             </div>
 
@@ -470,49 +648,156 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             )}
           </div>
 
-          {pattern.csn.block2_structures.branches &&
-            pattern.csn.block2_structures.branches.length > 1 && (
+          {/* L4 Collapsible Craft Audit Bar */}
+          {(() => {
+            const audit = pattern.craftAudit;
+            const issues = audit?.issues ?? [];
+            const hasWarnings = issues.some((i) => i.severity === 'warning');
+            return (
               <div
-                className="rounded-lg bg-[#F5F7FA] border border-[#D8E0EE] px-3 py-2 text-xs text-[#27272A] flex flex-col gap-1"
-                data-testid="reeb-branch-summary"
+                data-testid="craft-audit-bar"
+                className={`rounded-lg border px-3 py-2 text-xs flex flex-col gap-1.5 ${
+                  issues.length === 0
+                    ? 'bg-[#F4F8F6] border-[#CFE2D8] text-[#2F5D4B]'
+                    : hasWarnings
+                      ? 'bg-[#FDF8EE] border-[#EBD5A7] text-[#7D4E15]'
+                      : 'bg-[#F5F7FA] border-[#D8E0EE] text-[#2E4A8F]'
+                }`}
               >
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums">
-                  <span className="font-semibold text-[#2E4A8F]">
-                    Reeb 分支 ({pattern.csn.block2_structures.branches.length})
-                  </span>
-                  {pattern.csn.block2_structures.branches.map((br) => (
-                    <span key={br.id} className="inline-flex items-center gap-1 text-[#3F3F46]">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: br.color }}
+                <button
+                  type="button"
+                  data-testid="craft-audit-toggle"
+                  onClick={() => issues.length > 0 && setAuditExpanded((v) => !v)}
+                  className={`w-full flex items-center justify-between gap-2 text-left ${
+                    issues.length > 0 ? 'cursor-pointer' : 'cursor-default'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    {issues.length === 0 ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#3E6B5C]" />
+                    ) : (
+                      <AlertTriangle
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          hasWarnings ? 'text-[#B86B22]' : 'text-[#2E4A8F]'
+                        }`}
                       />
-                      <span>
-                        {br.label} {br.roundCount}圈
-                      </span>
+                    )}
+                    <span>
+                      {issues.length === 0
+                        ? '工艺自检通过 · 无明显起皱/浮线风险'
+                        : `工艺自检 · ${issues.length} 项工艺提醒`}
                     </span>
-                  ))}
-                </div>
-                {pattern.csn.block2_structures.events &&
-                  pattern.csn.block2_structures.events.length > 0 && (
+                  </span>
+                  {issues.length > 0 && (
+                    <span className="inline-flex items-center gap-0.5 text-[11px] opacity-80 shrink-0">
+                      <span>{auditExpanded ? '收起' : '查看'}</span>
+                      {auditExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </span>
+                  )}
+                </button>
+
+                {auditExpanded && issues.length > 0 && (
+                  <div className="pt-1.5 border-t border-current/15 flex flex-col gap-2 max-h-40 overflow-y-auto pr-0.5">
+                    {issues.map((issue) => (
+                      <div key={issue.id} className="flex flex-col gap-1 text-[11px] leading-snug">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#18181B]">{issue.title}</span>
+                          {issue.roundNumbers.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => onActiveRoundChange(issue.roundNumbers[0])}
+                              className="font-mono text-[#2E4A8F] hover:underline shrink-0"
+                            >
+                              定位 R{issue.roundNumbers[0]}
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-[#52525B]">{issue.detail}</p>
+                        {issue.quickFixKind && issue.quickFixLabel && (
+                          <div>
+                            <button
+                              type="button"
+                              data-testid={`craft-fix-${issue.code}`}
+                              onClick={() => onApplyCraftQuickFix(issue)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#2E4A8F]/35 text-[#2E4A8F] font-medium hover:bg-[#2E4A8F]/8 transition-colors"
+                            >
+                              <Wrench className="w-3 h-3" />
+                              <span>{issue.quickFixLabel}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {pattern.csn.block2_structures.branches &&
+            pattern.csn.block2_structures.branches.length > 1 && (() => {
+              const splitMergeEvents = (pattern.csn.block2_structures.events ?? []).filter(
+                (ev) => ev.kind === 'split' || ev.kind === 'merge',
+              );
+              return (
+                <div
+                  className="rounded-lg bg-[#F5F7FA] border border-[#D8E0EE] px-3 py-2 text-xs text-[#27272A] flex flex-col gap-1"
+                  data-testid="reeb-branch-summary"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums">
+                      <span className="font-semibold text-[#2E4A8F]">
+                        分叉结构 ({pattern.csn.block2_structures.branches.length})
+                      </span>
+                      {pattern.csn.block2_structures.branches.map((br) => (
+                        <span key={br.id} className="inline-flex items-center gap-1 text-[#3F3F46]">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: br.color }}
+                          />
+                          <span>
+                            {br.label} {br.roundCount}圈
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                    {splitMergeEvents.some((ev) => ev.actionDetail) && (
+                      <button
+                        type="button"
+                        data-testid="branch-steps-toggle"
+                        onClick={() => setBranchStepsExpanded((v) => !v)}
+                        className="text-[11px] text-[#2E4A8F] hover:underline shrink-0 whitespace-nowrap"
+                      >
+                        {branchStepsExpanded ? '收起步骤' : '分叉步骤'}
+                      </button>
+                    )}
+                  </div>
+
+                  {splitMergeEvents.length > 0 && !branchStepsExpanded && (
                     <div className="text-[11px] text-[#52525B] leading-snug">
-                      {[...pattern.csn.block2_structures.events]
-                        .sort((a, b) => (a.kind === 'crease_blo' ? 1 : 0) - (b.kind === 'crease_blo' ? 1 : 0))
-                        .slice(0, 2)
-                        .map((ev) => ev.note)
-                        .join(' · ')}
+                      {splitMergeEvents[0].actionDetail ?? splitMergeEvents[0].note}
                     </div>
                   )}
-              </div>
-            )}
 
-          {pattern.warningRounds.length > 0 && (
-            <div className="flex items-start gap-2 rounded-lg bg-[#FDF8EE] border border-[#EBD5A7] px-3 py-2 text-xs text-[#7D4E15]">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#B86B22]" />
-              <span>
-                第 {pattern.warningRounds.join('、')} 圈曲率较陡，求解器已按物理钩织倍率上限（0.5×~2×）自动平滑针数以防起皱。
-              </span>
-            </div>
-          )}
+                  {branchStepsExpanded && splitMergeEvents.length > 0 && (
+                    <div className="pt-1 border-t border-[#D8E0EE] flex flex-col gap-1.5 text-[11px] text-[#3F3F46] leading-snug">
+                      {splitMergeEvents.map((ev, i) => (
+                        <div key={`${ev.kind}-${ev.roundNumber}-${i}`}>
+                          <span className="font-mono font-semibold text-[#2E4A8F] mr-1">
+                            R{ev.roundNumber}
+                          </span>
+                          <span>{ev.actionDetail ?? ev.note}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
           {rightTab === 'text' ? (
             <div className="flex flex-col gap-3 flex-1 min-h-0">
@@ -550,6 +835,15 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                           <span className="text-xs font-mono font-semibold text-[#18181B] tabular-nums">
                             R{rd.roundNumber}
                           </span>
+                          {rd.anchor && rd.anchor !== 'both' && (
+                            <span
+                              className={`text-[11px] font-mono font-semibold ${
+                                rd.anchor === 'BLO' ? 'text-[#2E4A8F]' : 'text-[#B86B22]'
+                              }`}
+                            >
+                              {rd.anchor}
+                            </span>
+                          )}
                           {colorChanged && (
                             <span className="text-[11px] font-medium text-[#2E4A8F]">换色</span>
                           )}
@@ -607,7 +901,12 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             <CircularSymbolChart
               pattern={pattern}
               activeRound={activeRound}
+              selectedLoopId={selectedLoopId}
               onSelectRound={onActiveRoundChange}
+              onSelectLoopId={(loopId, roundNumber) => {
+                setSelectedLoopId(loopId);
+                onActiveRoundChange(roundNumber);
+              }}
             />
           ) : (
             <TopologyGraphView
@@ -618,8 +917,13 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               onSelectLoopId={(loopId) => setSelectedLoopId(loopId)}
               carrierOverrides={carrierOverrides}
               stitchOverrides={stitchOverrides}
+              anchorOverrides={anchorOverrides}
               onSetLoopColor={onSetLoopColor}
               onSetLoopHeightOp={onSetLoopHeightOp}
+              onSetLoopAnchor={onSetLoopAnchor}
+              onBatchRoundColor={onBatchRoundColor}
+              onBatchRoundHeightOp={onBatchRoundHeightOp}
+              onBatchRoundAnchor={onBatchRoundAnchor}
               onClearAllOverrides={onClearAllOverrides}
             />
           )}
