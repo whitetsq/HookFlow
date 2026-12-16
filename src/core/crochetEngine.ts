@@ -390,62 +390,92 @@ function heightSymbol(op: StitchHeightOp, std: 'cn' | 'us'): string {
   return 'sc';
 }
 
+interface FormattedArm {
+  heightOp: StitchHeightOp;
+  effAnchorTag: string;
+  colorTag: string;
+  cn: string;
+  us: string;
+  sig: string;
+}
+
+function formatSingleArm(st: StitchNode | undefined, roundAnchor: StitchAnchor): FormattedArm {
+  const h: StitchHeightOp = st?.heightOp ?? 'sc';
+  const a: StitchAnchor = st?.anchor ?? 'both';
+  const effAnchorTag = a !== roundAnchor && a !== 'both' ? `(${a})` : '';
+  const c = st?.hasColorOverride ? st.color : '';
+  const colorTag = c ? `[${c}]` : '';
+  return {
+    heightOp: h,
+    effAnchorTag,
+    colorTag,
+    cn: `${heightSymbol(h, 'cn')}${effAnchorTag}${colorTag}`,
+    us: `${heightSymbol(h, 'us')}${effAnchorTag}${colorTag}`,
+    sig: `${h}|${effAnchorTag}|${colorTag}`,
+  };
+}
+
 function buildSemanticOpToken(
   kind: StitchKind,
   st0: StitchNode | undefined,
   st1: StitchNode | undefined,
   roundAnchor: StitchAnchor,
 ): SemanticOpToken {
-  const h0: StitchHeightOp = st0?.heightOp ?? 'sc';
-  const c0 = st0?.hasColorOverride ? st0.color : '';
-  const a0: StitchAnchor = st0?.anchor ?? 'both';
-  const anchorTag = a0 !== roundAnchor && a0 !== 'both' ? `(${a0})` : '';
+  const arm0 = formatSingleArm(st0, roundAnchor);
 
   if (kind === 'inc') {
-    const h1: StitchHeightOp = st1?.heightOp ?? h0;
-    const c1 = st1?.hasColorOverride ? st1.color : '';
-    const colorTag = c0 || c1 ? `[${c0 || c1}]` : '';
-    let cnBase: string;
-    let usBase: string;
-    if (h0 === 'sc' && h1 === 'sc') {
-      cnBase = 'V';
-      usBase = 'inc';
-    } else if (h0 === h1) {
-      cnBase = h0 === 'hdc' ? 'TV' : h0 === 'dc' ? 'FV' : 'SL-V';
-      usBase = `${heightSymbol(h0, 'us')} inc`;
-    } else {
-      cnBase = `(${heightSymbol(h0, 'cn')}+${heightSymbol(h1, 'cn')})V`;
-      usBase = `(${heightSymbol(h0, 'us')}+${heightSymbol(h1, 'us')}) inc`;
+    const arm1 = formatSingleArm(st1 ?? st0, roundAnchor);
+    if (arm0.sig === arm1.sig) {
+      let cnBase: string;
+      let usBase: string;
+      if (arm0.heightOp === 'sc') {
+        cnBase = 'V';
+        usBase = 'inc';
+      } else {
+        cnBase = arm0.heightOp === 'hdc' ? 'TV' : arm0.heightOp === 'dc' ? 'FV' : 'SL-V';
+        usBase = `${heightSymbol(arm0.heightOp, 'us')} inc`;
+      }
+      return {
+        key: `inc:${arm0.sig}`,
+        cn: `${cnBase}${arm0.effAnchorTag}${arm0.colorTag}`,
+        us: `${usBase}${arm0.effAnchorTag}${arm0.colorTag}`,
+        isPlainSc: false,
+      };
     }
+
+    // Lossless compound notation whenever the two stitches inside one increase differ in height, anchor, or color
     return {
-      key: `inc:${h0}:${h1}:${anchorTag}:${colorTag}`,
-      cn: `${cnBase}${anchorTag}${colorTag}`,
-      us: `${usBase}${anchorTag}${colorTag}`,
+      key: `inc_cmp:${arm0.sig}:${arm1.sig}`,
+      cn: `同针目(${arm0.cn}, ${arm1.cn})`,
+      us: `[${arm0.us}, ${arm1.us}] in same st`,
       isPlainSc: false,
     };
   }
 
   if (kind === 'dec') {
-    const colorTag = c0 ? `[${c0}]` : '';
-    const cnBase = h0 === 'sc' ? 'A' : h0 === 'hdc' ? 'TA' : h0 === 'dc' ? 'FA' : 'SL-A';
-    const usBase = h0 === 'sc' ? 'dec' : `${heightSymbol(h0, 'us')}2tog`;
+    const cnBase =
+      arm0.heightOp === 'sc'
+        ? 'A'
+        : arm0.heightOp === 'hdc'
+          ? 'TA'
+          : arm0.heightOp === 'dc'
+            ? 'FA'
+            : 'SL-A';
+    const usBase = arm0.heightOp === 'sc' ? 'dec' : `${heightSymbol(arm0.heightOp, 'us')}2tog`;
     return {
-      key: `dec:${h0}:${anchorTag}:${colorTag}`,
-      cn: `${cnBase}${anchorTag}${colorTag}`,
-      us: `${usBase}${anchorTag}${colorTag}`,
+      key: `dec:${arm0.sig}`,
+      cn: `${cnBase}${arm0.effAnchorTag}${arm0.colorTag}`,
+      us: `${usBase}${arm0.effAnchorTag}${arm0.colorTag}`,
       isPlainSc: false,
     };
   }
 
   // 'sc' or 'MR'
-  const colorTag = c0 ? `[${c0}]` : '';
-  const cnBase = heightSymbol(h0, 'cn');
-  const usBase = heightSymbol(h0, 'us');
   return {
-    key: `st:${h0}:${anchorTag}:${colorTag}`,
-    cn: `${cnBase}${anchorTag}${colorTag}`,
-    us: `${usBase}${anchorTag}${colorTag}`,
-    isPlainSc: h0 === 'sc' && !colorTag && !anchorTag,
+    key: `st:${arm0.sig}`,
+    cn: arm0.cn,
+    us: arm0.us,
+    isPlainSc: arm0.heightOp === 'sc' && !arm0.colorTag && !arm0.effAnchorTag,
   };
 }
 
@@ -613,6 +643,156 @@ export function getMirroredStitchId(round: CrochetRound, loopId: number): number
   const mirrorIdx = (round.stitches.length - 1 - idx) % round.stitches.length;
   if (mirrorIdx === idx) return null;
   return round.stitches[mirrorIdx]?.id ?? null;
+}
+
+/**
+ * Pure state updater for stitch height overrides:
+ * - Explicit `'sc'` is preserved so users can override auto-inferred geodesic `dc`/`hdc`/`slst` back to `sc`.
+ * - Only `null` ("恢复自动") deletes the override key.
+ */
+export function applyHeightOpOverride(
+  prev: Record<number, StitchHeightOp>,
+  targetIds: number[],
+  op: StitchHeightOp | null,
+): Record<number, StitchHeightOp> {
+  const next = { ...prev };
+  for (const id of targetIds) {
+    if (op === null) delete next[id];
+    else next[id] = op;
+  }
+  return next;
+}
+
+/**
+ * Pure state updater for stitch anchor overrides:
+ * - Explicit `'both'` is preserved so users can override auto-inferred `BLO` creases back to regular full-loop.
+ * - Only `null` ("恢复自动") deletes the override key.
+ */
+export function applyAnchorOverride(
+  prev: Record<number, StitchAnchor>,
+  targetIds: number[],
+  anchor: StitchAnchor | null,
+): Record<number, StitchAnchor> {
+  const next = { ...prev };
+  for (const id of targetIds) {
+    if (anchor === null) delete next[id];
+    else next[id] = anchor;
+  }
+  return next;
+}
+
+export interface OverrideMigrationResult {
+  carrierOverrides: Record<number, string>;
+  stitchOverrides: Record<number, StitchHeightOp>;
+  anchorOverrides: Record<number, StitchAnchor>;
+  migratedCount: number;
+  droppedCount: number;
+}
+
+function circularAngleDiff(a: number, b: number): number {
+  let d = Math.abs(a - b) % (Math.PI * 2);
+  if (d > Math.PI) d = Math.PI * 2 - d;
+  return d;
+}
+
+/**
+ * Migrate per-stitch overrides across a geometry/profile recompilation using geometric spatial locators
+ * (branchId, normalized height yNorm, angular azimuth) instead of raw sequential loop IDs.
+ */
+export function migrateOverridesByLocator(
+  prevPattern: CrochetPatternResult,
+  nextPattern: CrochetPatternResult,
+  carrierOverrides: Record<number, string>,
+  stitchOverrides: Record<number, StitchHeightOp>,
+  anchorOverrides: Record<number, StitchAnchor>,
+): OverrideMigrationResult {
+  const affectedIds = new Set<number>([
+    ...Object.keys(carrierOverrides).map(Number),
+    ...Object.keys(stitchOverrides).map(Number),
+    ...Object.keys(anchorOverrides).map(Number),
+  ]);
+
+  if (affectedIds.size === 0) {
+    return {
+      carrierOverrides: {},
+      stitchOverrides: {},
+      anchorOverrides: {},
+      migratedCount: 0,
+      droppedCount: 0,
+    };
+  }
+
+  const prevLoops = prevPattern.csn.block2_structures.loops;
+  const nextLoops = nextPattern.csn.block2_structures.loops;
+  const prevById = new Map<number, StitchNode>();
+  let prevMaxY = 0.01;
+  for (const lp of prevLoops) {
+    prevById.set(lp.id, lp);
+    if (lp.position[1] > prevMaxY) prevMaxY = lp.position[1];
+  }
+
+  let nextMaxY = 0.01;
+  for (const lp of nextLoops) {
+    if (lp.position[1] > nextMaxY) nextMaxY = lp.position[1];
+  }
+
+  const nextLocators = nextLoops.map((lp) => ({
+    id: lp.id,
+    branchId: lp.branchId ?? 0,
+    yNorm: lp.position[1] / nextMaxY,
+    angle: Math.atan2(lp.position[2], lp.position[0]),
+  }));
+
+  const nextCarrier: Record<number, string> = {};
+  const nextStitch: Record<number, StitchHeightOp> = {};
+  const nextAnchor: Record<number, StitchAnchor> = {};
+  const claimedNextIds = new Set<number>();
+  let migratedCount = 0;
+  let droppedCount = 0;
+
+  for (const prevId of affectedIds) {
+    const prevLp = prevById.get(prevId);
+    if (!prevLp) {
+      droppedCount++;
+      continue;
+    }
+    const prevBranch = prevLp.branchId ?? 0;
+    const prevY = prevLp.position[1] / prevMaxY;
+    const prevAngle = Math.atan2(prevLp.position[2], prevLp.position[0]);
+
+    let bestId: number | null = null;
+    let bestCost = Infinity;
+    for (const cand of nextLocators) {
+      if (cand.branchId !== prevBranch) continue;
+      const dy = Math.abs(cand.yNorm - prevY);
+      const da = circularAngleDiff(cand.angle, prevAngle) / Math.PI;
+      const claimPenalty = claimedNextIds.has(cand.id) ? 0.08 : 0;
+      const cost = dy * 2.4 + da * 0.65 + claimPenalty;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestId = cand.id;
+      }
+    }
+
+    if (bestId === null || bestCost > 0.45) {
+      droppedCount++;
+      continue;
+    }
+
+    claimedNextIds.add(bestId);
+    if (prevId in carrierOverrides) nextCarrier[bestId] = carrierOverrides[prevId];
+    if (prevId in stitchOverrides) nextStitch[bestId] = stitchOverrides[prevId];
+    if (prevId in anchorOverrides) nextAnchor[bestId] = anchorOverrides[prevId];
+    migratedCount++;
+  }
+
+  return {
+    carrierOverrides: nextCarrier,
+    stitchOverrides: nextStitch,
+    anchorOverrides: nextAnchor,
+    migratedCount,
+    droppedCount,
+  };
 }
 
 /**

@@ -5,6 +5,8 @@ import {
   validateCrochetGraph,
 } from './crochetEngine';
 import type {
+  BranchAttachment,
+  BranchAttachmentInterval,
   CrochetPatternResult,
   CrochetRound,
   CSNContainer,
@@ -21,6 +23,77 @@ import type {
   TopologyEvent,
   YarnGauge,
 } from './types';
+
+/**
+ * Convert a set of 1-based stitch indices on a circular parent round of length `totalParentCount`
+ * into contiguous inclusive intervals ordered cyclically (handling wrap-around from N -> 1 cleanly).
+ */
+export function buildCircularParentIntervals(
+  oneBasedIndices: number[],
+  totalParentCount: number,
+): {
+  parentStitchIndices: number[];
+  intervals: BranchAttachmentInterval[];
+  wrapsAround: boolean;
+} {
+  const uniqueSorted = Array.from(
+    new Set(oneBasedIndices.filter((n) => Number.isInteger(n) && n >= 1 && n <= totalParentCount)),
+  ).sort((a, b) => a - b);
+
+  if (uniqueSorted.length === 0) {
+    return { parentStitchIndices: [], intervals: [], wrapsAround: false };
+  }
+
+  const runs: BranchAttachmentInterval[] = [];
+  let start = uniqueSorted[0];
+  let end = uniqueSorted[0];
+  for (let i = 1; i < uniqueSorted.length; i++) {
+    if (uniqueSorted[i] === end + 1) {
+      end = uniqueSorted[i];
+    } else {
+      runs.push({ start, end });
+      start = uniqueSorted[i];
+      end = uniqueSorted[i];
+    }
+  }
+  runs.push({ start, end });
+
+  const wrapsAround =
+    runs.length >= 2 && runs[0].start === 1 && runs[runs.length - 1].end === totalParentCount;
+
+  const orderedIntervals = wrapsAround
+    ? [runs[runs.length - 1], runs[0], ...runs.slice(1, -1)]
+    : runs;
+
+  const parentStitchIndices: number[] = [];
+  for (const iv of orderedIntervals) {
+    for (let k = iv.start; k <= iv.end; k++) {
+      parentStitchIndices.push(k);
+    }
+  }
+
+  return {
+    parentStitchIndices,
+    intervals: orderedIntervals,
+    wrapsAround,
+  };
+}
+
+function formatAttachmentIntervalsCn(
+  intervals: BranchAttachmentInterval[],
+  wrapsAround: boolean,
+  stitchCount: number,
+): string {
+  if (intervals.length === 0) return '第 1 针';
+  const segs = intervals.map((iv) =>
+    iv.start === iv.end ? `第 ${iv.start} 针` : `第 ${iv.start}–${iv.end} 针`,
+  );
+  const joined = segs.join('、');
+  if (wrapsAround) {
+    return `${joined}（跨圈首尾，共 ${stitchCount} 针）`;
+  }
+  return intervals.length > 1 ? `${joined}（共 ${stitchCount} 针）` : `${joined}（共 ${stitchCount} 针）`;
+}
 
 interface Vec3 {
   x: number;
@@ -917,18 +990,22 @@ export function compileMeshGeodesicReeb(
       const pRound = loopToRound.get(pLoop.id)!;
       if (pLoop.childLoopIds.length > 1) {
         isSplitChild = true;
-        // Partition parent stitches across sibling split branches by nearest 3D centroid/point
+        // Partition parent stitches across sibling split branches by nearest 3D sample point (single source of truth)
         const siblings = pLoop.childLoopIds.map((cid) => loopById.get(cid)!).filter(Boolean);
-        parentStitchesPool = pRound.stitches.filter((pst) => {
+        const partitionBySibling = new Map<number, StitchNode[]>();
+        for (const sib of siblings) partitionBySibling.set(sib.id, []);
+
+        for (const pst of pRound.stitches) {
           const pVec: Vec3 = {
             x: pst.position[0] / (heightCm * sceneScale),
             y: pst.position[1] / (heightCm * sceneScale),
             z: pst.position[2] / (heightCm * sceneScale),
           };
-          let bestSibId = isoLoop.id;
+          let bestSibId = siblings[0]?.id ?? isoLoop.id;
           let bestD = Infinity;
           for (const sib of siblings) {
-            for (let k = 0; k < sib.points.length; k += Math.max(1, Math.floor(sib.points.length / 12))) {
+            const step = Math.max(1, Math.floor(sib.points.length / 12));
+            for (let k = 0; k < sib.points.length; k += step) {
               const sp = sib.points[k].pos;
               const d = Math.hypot(pVec.x - sp.x, pVec.y - sp.y, pVec.z - sp.z);
               if (d < bestD) {
@@ -937,45 +1014,53 @@ export function compileMeshGeodesicReeb(
               }
             }
           }
-          return bestSibId === isoLoop.id;
-        });
+          partitionBySibling.get(bestSibId)?.push(pst);
+        }
+
+        // Order this sibling's parent pool cyclically so cross-seam attachments flow continuously (e.g. 27, 28, 1..11)
+        const rawPool = partitionBySibling.get(isoLoop.id) ?? [];
+        const stitchByOneBased = new Map<number, StitchNode>();
+        for (const st of pRound.stitches) stitchByOneBased.set(st.indexInRound + 1, st);
+        const ownCircular = buildCircularParentIntervals(
+          rawPool.map((st) => st.indexInRound + 1),
+          pRound.stitchCount,
+        );
+        parentStitchesPool = ownCircular.parentStitchIndices
+          .map((idx1) => stitchByOneBased.get(idx1))
+          .filter((st): st is StitchNode => Boolean(st));
 
         if (!recordedSplits.has(pLoop.id)) {
           recordedSplits.add(pLoop.id);
           const childBranches = siblings.map((s) => s.branchId);
-          // Count parent stitch partition per child branch for exact actionable hand-crochet split instructions
-          const siblingCounts = siblings.map((sib) =>
-            pRound.stitches.filter((pst) => {
-              const pVec: Vec3 = {
-                x: pst.position[0] / (heightCm * sceneScale),
-                y: pst.position[1] / (heightCm * sceneScale),
-                z: pst.position[2] / (heightCm * sceneScale),
-              };
-              let bestSibId = sib.id;
-              let bestD = Infinity;
-              for (const cand of siblings) {
-                for (let k = 0; k < cand.points.length; k += Math.max(1, Math.floor(cand.points.length / 12))) {
-                  const sp = cand.points[k].pos;
-                  const d = Math.hypot(pVec.x - sp.x, pVec.y - sp.y, pVec.z - sp.z);
-                  if (d < bestD) {
-                    bestD = d;
-                    bestSibId = cand.id;
-                  }
-                }
-              }
-              return bestSibId === sib.id;
-            }).length,
-          );
-          let cursorIdx = 1;
-          const rangeParts = childBranches.map((cb, idx) => {
-            const cnt = Math.max(1, siblingCounts[idx] ?? 1);
-            const start = cursorIdx;
-            const end = Math.min(pRound.stitchCount, cursorIdx + cnt - 1);
-            cursorIdx = end + 1;
-            const lbl = branchLabelMap.get(cb) ?? `B${cb}`;
+          const attachments: BranchAttachment[] = siblings.map((sib) => {
+            const pool = partitionBySibling.get(sib.id) ?? [];
+            const circ = buildCircularParentIntervals(
+              pool.map((st) => st.indexInRound + 1),
+              pRound.stitchCount,
+            );
+            const lbl = branchLabelMap.get(sib.branchId) ?? `B${sib.branchId}`;
+            return {
+              childBranchId: sib.branchId,
+              childBranchLabel: lbl,
+              parentRoundNumber: pRound.roundNumber,
+              parentRoundStitchCount: pRound.stitchCount,
+              parentStitchIndices: circ.parentStitchIndices,
+              intervals: circ.intervals,
+              wrapsAround: circ.wrapsAround,
+              stitchCount: circ.parentStitchIndices.length,
+            };
+          });
+
+          const rangeParts = attachments.map((att, idx) => {
+            const rangeStr = formatAttachmentIntervalsCn(
+              att.intervals,
+              att.wrapsAround,
+              att.stitchCount,
+            );
+            const startIdx = att.intervals[0]?.start ?? 1;
             return idx === 0
-              ? `主线继续钩 ${lbl}（承接 R${pRound.roundNumber} 第 ${start}–${end} 针 + 2ch 链桥成环）`
-              : `${lbl} 留线后于 R${pRound.roundNumber} 第 ${Math.min(start, pRound.stitchCount)} 针处重新接线（承接 ${cnt} 针并挑 2ch 链桥背侧成环）`;
+              ? `主线继续钩 ${att.childBranchLabel}（承接 R${pRound.roundNumber} ${rangeStr} + 2ch 链桥成环）`
+              : `${att.childBranchLabel} 留线后于 R${pRound.roundNumber} 第 ${startIdx} 针处重新接线（承接 R${pRound.roundNumber} ${rangeStr}，并挑 2ch 链桥背侧成环）`;
           });
 
           events.push({
@@ -984,6 +1069,7 @@ export function compileMeshGeodesicReeb(
             branchId: pLoop.branchId,
             relatedBranchIds: childBranches,
             bridgeStitches: 2,
+            attachments,
             note: `分叉 Split：${branchLabelMap.get(pLoop.branchId)} 分裂为 ${childBranches.map((cb) => branchLabelMap.get(cb)).join(' + ')}（链桥 2 ch 隔断）`,
             actionDetail: `在 R${pRound.roundNumber}（${pRound.stitchCount} 针）完成后：${rangeParts.join('；')}。`,
           });
@@ -1386,6 +1472,8 @@ export function compileMeshGeodesicReeb(
     block1_metadata: {
       schemaVersion: 'CSN-v1',
       constructionMode: 'geodesic_reeb',
+      crochetMode: openTop ? 'openVessel' : 'amigurumi',
+      foundationMode: rounds[0]?.foundationMode ?? 'magic_ring',
       roundJoinMode,
       direction,
       openTop,

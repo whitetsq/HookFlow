@@ -74,11 +74,11 @@ interface Studio3DWorkspaceProps {
   stitchOverrides: Record<number, StitchHeightOp>;
   anchorOverrides: Record<number, StitchAnchor>;
   onSetLoopColor: (loopId: number, hex: string | null, mirror?: boolean) => void;
-  onSetLoopHeightOp: (loopId: number, op: StitchHeightOp, mirror?: boolean) => void;
-  onSetLoopAnchor: (loopId: number, anchor: StitchAnchor, mirror?: boolean) => void;
+  onSetLoopHeightOp: (loopId: number, op: StitchHeightOp | null, mirror?: boolean) => void;
+  onSetLoopAnchor: (loopId: number, anchor: StitchAnchor | null, mirror?: boolean) => void;
   onBatchRoundColor: (roundNumber: number, hex: string | null) => void;
-  onBatchRoundHeightOp: (roundNumber: number, op: StitchHeightOp) => void;
-  onBatchRoundAnchor: (roundNumber: number, anchor: StitchAnchor) => void;
+  onBatchRoundHeightOp: (roundNumber: number, op: StitchHeightOp | null) => void;
+  onBatchRoundAnchor: (roundNumber: number, anchor: StitchAnchor | null) => void;
   onApplyCraftQuickFix: (issue: CraftAuditIssue) => void;
   onClearAllOverrides: () => void;
   canUndo: boolean;

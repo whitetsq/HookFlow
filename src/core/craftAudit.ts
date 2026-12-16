@@ -101,18 +101,33 @@ export function auditCrochetCraft(pattern: CrochetPatternResult): CraftAuditRepo
     });
   }
 
-  // 2. Long colorwork float spans on single-stitch overrides
+  // 2. Long colorwork float spans on single-stitch overrides (compared against actual dominant color of the round)
   const longFloatRounds: number[] = [];
   for (const rd of rounds) {
     const n = rd.stitches.length;
     if (n < 10) continue;
+    const colorCounts = new Map<string, number>();
+    for (const st of rd.stitches) {
+      const hex = st.color.toLowerCase();
+      colorCounts.set(hex, (colorCounts.get(hex) ?? 0) + 1);
+    }
+    let dominantColor = rd.color.toLowerCase();
+    let maxCnt = -1;
+    for (const [hex, cnt] of colorCounts.entries()) {
+      if (cnt > maxCnt) {
+        maxCnt = cnt;
+        dominantColor = hex;
+      }
+    }
+
     const overrideIndicesByColor = new Map<string, number[]>();
     for (let i = 0; i < n; i++) {
       const st = rd.stitches[i];
-      if (st.hasColorOverride && st.color.toLowerCase() !== rd.color.toLowerCase()) {
-        const list = overrideIndicesByColor.get(st.color.toLowerCase()) ?? [];
+      const hex = st.color.toLowerCase();
+      if (st.hasColorOverride && hex !== dominantColor) {
+        const list = overrideIndicesByColor.get(hex) ?? [];
         list.push(i);
-        overrideIndicesByColor.set(st.color.toLowerCase(), list);
+        overrideIndicesByColor.set(hex, list);
       }
     }
     let hasLongFloat = false;
@@ -229,15 +244,47 @@ export function auditCrochetCraft(pattern: CrochetPatternResult): CraftAuditRepo
   }
 
   // 5. Horizontal stripe jog suggestion when using continuous spiral on multi-color models
+  // Derive each round's actual resolved yarn color from final stitches; for geodesic_reeb models,
+  // branch palette colors are topology visualization tints, NOT real yarn color changes unless overridden.
   const joinMode = pattern.csn.block1_metadata.roundJoinMode ?? 'spiral';
+  const isGeodesicReeb = pattern.csn.block1_metadata.constructionMode === 'geodesic_reeb';
+  const resolveRoundYarnBand = (rd: CrochetRound): string => {
+    if (rd.stitches.length === 0) {
+      return isGeodesicReeb ? '__base_yarn__' : rd.color.toLowerCase();
+    }
+    const counts = new Map<string, number>();
+    for (const st of rd.stitches) {
+      const token = isGeodesicReeb
+        ? st.hasColorOverride
+          ? st.color.toLowerCase()
+          : '__base_yarn__'
+        : st.color.toLowerCase();
+      counts.set(token, (counts.get(token) ?? 0) + 1);
+    }
+    let bestToken = isGeodesicReeb ? '__base_yarn__' : rd.color.toLowerCase();
+    let bestCnt = -1;
+    for (const [token, cnt] of counts.entries()) {
+      if (cnt > bestCnt) {
+        bestCnt = cnt;
+        bestToken = token;
+      }
+    }
+    return bestToken;
+  };
+
   let bandChanges = 0;
   const bandChangeRounds: number[] = [];
-  for (let i = 1; i < rounds.length; i++) {
-    if (rounds[i].color.toLowerCase() !== rounds[i - 1].color.toLowerCase()) {
-      bandChanges++;
-      bandChangeRounds.push(rounds[i].roundNumber);
+  for (const branchRounds of roundsByBranch.values()) {
+    for (let i = 1; i < branchRounds.length; i++) {
+      const prevBand = resolveRoundYarnBand(branchRounds[i - 1]);
+      const currBand = resolveRoundYarnBand(branchRounds[i]);
+      if (currBand !== prevBand) {
+        bandChanges++;
+        bandChangeRounds.push(branchRounds[i].roundNumber);
+      }
     }
   }
+  bandChangeRounds.sort((a, b) => a - b);
   if (joinMode === 'spiral' && bandChanges >= 2) {
     issues.push({
       id: 'stripe-jog-spiral',

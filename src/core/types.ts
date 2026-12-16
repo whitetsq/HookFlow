@@ -141,6 +141,41 @@ export interface ReebBranchSummary {
   color: string;
 }
 
+export interface BranchAttachmentInterval {
+  /** 1-based inclusive start stitch index on parent round */
+  start: number;
+  /** 1-based inclusive end stitch index on parent round */
+  end: number;
+}
+
+export interface BranchAttachment {
+  childBranchId: number;
+  childBranchLabel: string;
+  parentRoundNumber: number;
+  parentRoundStitchCount: number;
+  /** 1-based parent stitch indices ordered cyclically along the parent round */
+  parentStitchIndices: number[];
+  /** Contiguous 1-based inclusive intervals in cyclic crochet order */
+  intervals: BranchAttachmentInterval[];
+  /** True when the cyclic attachment crosses from stitch N back to stitch 1 */
+  wrapsAround: boolean;
+  stitchCount: number;
+}
+
+export type ProjectGeometrySource =
+  | { kind: 'preset'; presetId: string }
+  | { kind: 'benchmark'; benchmarkId: string }
+  | { kind: 'profile'; profile: ProfileControlPoint[] }
+  | {
+      kind: 'mesh';
+      originalName: string;
+      format: 'obj' | 'stl';
+      /** Flat [x0, y0, z0, ...] normalized welded vertex coordinates */
+      vertices: number[];
+      /** Flat [i0, j0, k0, ...] triangle vertex indices */
+      triangles: number[];
+    };
+
 export interface TopologyEvent {
   kind: 'split' | 'merge' | 'crease_blo';
   roundNumber: number;
@@ -149,6 +184,8 @@ export interface TopologyEvent {
   note: string;
   /** Actionable step-by-step stitch-index hand-crochet instruction for split/merge execution */
   actionDetail?: string;
+  /** Structured parent-round stitch intervals for each child branch on split events */
+  attachments?: BranchAttachment[];
   bridgeStitches?: number;
 }
 

@@ -13,11 +13,11 @@ interface TopologyGraphViewProps {
   stitchOverrides: Record<number, StitchHeightOp>;
   anchorOverrides: Record<number, StitchAnchor>;
   onSetLoopColor: (loopId: number, hex: string | null, mirror?: boolean) => void;
-  onSetLoopHeightOp: (loopId: number, op: StitchHeightOp, mirror?: boolean) => void;
-  onSetLoopAnchor: (loopId: number, anchor: StitchAnchor, mirror?: boolean) => void;
+  onSetLoopHeightOp: (loopId: number, op: StitchHeightOp | null, mirror?: boolean) => void;
+  onSetLoopAnchor: (loopId: number, anchor: StitchAnchor | null, mirror?: boolean) => void;
   onBatchRoundColor: (roundNumber: number, hex: string | null) => void;
-  onBatchRoundHeightOp: (roundNumber: number, op: StitchHeightOp) => void;
-  onBatchRoundAnchor: (roundNumber: number, anchor: StitchAnchor) => void;
+  onBatchRoundHeightOp: (roundNumber: number, op: StitchHeightOp | null) => void;
+  onBatchRoundAnchor: (roundNumber: number, anchor: StitchAnchor | null) => void;
   onClearAllOverrides: () => void;
 }
 
@@ -518,7 +518,7 @@ export const TopologyGraphView: React.FC<TopologyGraphViewProps> = ({
               }`}
             >
               <FlipHorizontal2 className="w-3 h-3" />
-              <span>对称镜像{mirroredLoopId !== null ? ` (#${mirroredLoopId})` : ''}</span>
+              <span>圈内镜像{mirroredLoopId !== null ? ` (#${mirroredLoopId})` : ''}</span>
             </button>
           ) : currentRoundObj ? (
             <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
@@ -576,46 +576,71 @@ export const TopologyGraphView: React.FC<TopologyGraphViewProps> = ({
               </div>
 
               {/* Single-loop heightOp */}
-              <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md">
-                {HEIGHT_OP_OPTIONS.map((item) => (
+              <div className="flex items-center gap-1.5">
+                <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md">
+                  {HEIGHT_OP_OPTIONS.map((item) => (
+                    <button
+                      key={item.op}
+                      type="button"
+                      data-testid={`single-height-${item.op}`}
+                      onClick={() => onSetLoopHeightOp(activeLoop.id, item.op, mirrorMode)}
+                      className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-medium transition-colors whitespace-nowrap ${
+                        activeLoop.heightOp === item.op
+                          ? 'bg-white text-[#18181B] shadow-2xs'
+                          : 'text-[#52525B] hover:text-[#18181B]'
+                      }`}
+                    >
+                      {item.cn}
+                    </button>
+                  ))}
+                </div>
+                {activeLoop.id in stitchOverrides && (
                   <button
-                    key={item.op}
                     type="button"
-                    onClick={() => onSetLoopHeightOp(activeLoop.id, item.op, mirrorMode)}
-                    className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-medium transition-colors whitespace-nowrap ${
-                      activeLoop.heightOp === item.op
-                        ? 'bg-white text-[#18181B] shadow-2xs'
-                        : 'text-[#52525B] hover:text-[#18181B]'
-                    }`}
+                    data-testid="single-height-reset-auto"
+                    onClick={() => onSetLoopHeightOp(activeLoop.id, null, mirrorMode)}
+                    className="text-[11px] text-[#71717A] hover:text-[#18181B] whitespace-nowrap"
                   >
-                    {item.cn}
+                    恢复自动
                   </button>
-                ))}
+                )}
               </div>
             </div>
 
             {/* Single-loop anchor (both / BLO / FLO) */}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-[#52525B] shrink-0">入针位置</span>
-              <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md">
-                {ANCHOR_OPTIONS.map((opt) => {
-                  const activeAnchor = activeLoop.anchor ?? 'both';
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      data-testid={`single-anchor-${opt.value}`}
-                      onClick={() => onSetLoopAnchor(activeLoop.id, opt.value, mirrorMode)}
-                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
-                        activeAnchor === opt.value
-                          ? 'bg-white text-[#18181B] shadow-2xs'
-                          : 'text-[#52525B] hover:text-[#18181B]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-1.5">
+                <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md">
+                  {ANCHOR_OPTIONS.map((opt) => {
+                    const activeAnchor = activeLoop.anchor ?? 'both';
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`single-anchor-${opt.value}`}
+                        onClick={() => onSetLoopAnchor(activeLoop.id, opt.value, mirrorMode)}
+                        className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                          activeAnchor === opt.value
+                            ? 'bg-white text-[#18181B] shadow-2xs'
+                            : 'text-[#52525B] hover:text-[#18181B]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {activeLoop.id in anchorOverrides && (
+                  <button
+                    type="button"
+                    data-testid="single-anchor-reset-auto"
+                    onClick={() => onSetLoopAnchor(activeLoop.id, null, mirrorMode)}
+                    className="text-[11px] text-[#71717A] hover:text-[#18181B] whitespace-nowrap"
+                  >
+                    恢复自动
+                  </button>
+                )}
               </div>
             </div>
           </>
@@ -648,44 +673,64 @@ export const TopologyGraphView: React.FC<TopologyGraphViewProps> = ({
             {/* Whole-round batch heightOp */}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-[#52525B] shrink-0">整圈针法</span>
-              <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md">
-                {HEIGHT_OP_OPTIONS.map((item) => (
-                  <button
-                    key={item.op}
-                    type="button"
-                    data-testid={`batch-height-${item.op}`}
-                    onClick={() => onBatchRoundHeightOp(currentRoundObj.roundNumber, item.op)}
-                    className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-medium transition-colors whitespace-nowrap ${
-                      currentRoundDominantHeight === item.op
-                        ? 'bg-white text-[#18181B] shadow-2xs'
-                        : 'text-[#52525B] hover:text-[#18181B]'
-                    }`}
-                  >
-                    {item.cn}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5">
+                <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md">
+                  {HEIGHT_OP_OPTIONS.map((item) => (
+                    <button
+                      key={item.op}
+                      type="button"
+                      data-testid={`batch-height-${item.op}`}
+                      onClick={() => onBatchRoundHeightOp(currentRoundObj.roundNumber, item.op)}
+                      className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-medium transition-colors whitespace-nowrap ${
+                        currentRoundDominantHeight === item.op
+                          ? 'bg-white text-[#18181B] shadow-2xs'
+                          : 'text-[#52525B] hover:text-[#18181B]'
+                      }`}
+                    >
+                      {item.cn}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  data-testid="batch-height-reset-auto"
+                  onClick={() => onBatchRoundHeightOp(currentRoundObj.roundNumber, null)}
+                  className="text-[11px] text-[#71717A] hover:text-[#18181B] whitespace-nowrap"
+                >
+                  恢复自动
+                </button>
               </div>
             </div>
 
             {/* Whole-round batch anchor (both / BLO / FLO) */}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-[#52525B] shrink-0">整圈入针</span>
-              <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md">
-                {ANCHOR_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    data-testid={`batch-anchor-${opt.value}`}
-                    onClick={() => onBatchRoundAnchor(currentRoundObj.roundNumber, opt.value)}
-                    className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
-                      currentRoundAnchor === opt.value
-                        ? 'bg-white text-[#18181B] shadow-2xs'
-                        : 'text-[#52525B] hover:text-[#18181B]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5">
+                <div className="inline-flex items-center p-0.5 bg-[#EFEFEA] rounded-md">
+                  {ANCHOR_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-testid={`batch-anchor-${opt.value}`}
+                      onClick={() => onBatchRoundAnchor(currentRoundObj.roundNumber, opt.value)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        currentRoundAnchor === opt.value
+                          ? 'bg-white text-[#18181B] shadow-2xs'
+                          : 'text-[#52525B] hover:text-[#18181B]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  data-testid="batch-anchor-reset-auto"
+                  onClick={() => onBatchRoundAnchor(currentRoundObj.roundNumber, null)}
+                  className="text-[11px] text-[#71717A] hover:text-[#18181B] whitespace-nowrap"
+                >
+                  恢复自动
+                </button>
               </div>
             </div>
           </>

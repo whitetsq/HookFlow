@@ -16,6 +16,70 @@ function escapeXml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+interface ArmSpec {
+  heightOp: StitchHeightOp;
+  anchor: StitchAnchor;
+  color: string;
+  hasOverride: boolean;
+}
+
+function renderAnchorArcSvg(cx: number, yBase: number, halfSpan: number, anchor: StitchAnchor): string {
+  if (anchor === 'BLO') {
+    return `<path d="M ${(cx - halfSpan).toFixed(1)} ${yBase.toFixed(1)} Q ${cx.toFixed(1)} ${(yBase + halfSpan * 0.58).toFixed(1)} ${(cx + halfSpan).toFixed(1)} ${yBase.toFixed(1)}" fill="none" stroke="#2E4A8F" stroke-width="1.25" stroke-linecap="round"/>`;
+  }
+  if (anchor === 'FLO') {
+    return `<path d="M ${(cx - halfSpan).toFixed(1)} ${(yBase + halfSpan * 0.45).toFixed(1)} Q ${cx.toFixed(1)} ${(yBase - halfSpan * 0.12).toFixed(1)} ${(cx + halfSpan).toFixed(1)} ${(yBase + halfSpan * 0.45).toFixed(1)}" fill="none" stroke="#B86B22" stroke-width="1.25" stroke-linecap="round"/>`;
+  }
+  return '';
+}
+
+function renderIncArmSvg(
+  cx: number,
+  cy: number,
+  s: number,
+  side: -1 | 1,
+  arm: ArmSpec,
+  strokeColor: string,
+): string {
+  const legTop = cy - s * 0.95;
+  const legBot = cy + s * 0.92;
+  const spread = s * 0.85 * side;
+  const tipX = cx + spread;
+  const parts: string[] = [];
+
+  if (arm.heightOp === 'slst') {
+    parts.push(
+      `<line x1="${cx.toFixed(1)}" y1="${legBot.toFixed(1)}" x2="${(cx + spread * 0.72).toFixed(1)}" y2="${(cy - s * 0.35).toFixed(1)}" stroke="${strokeColor}" stroke-width="1.35" stroke-linecap="round"/>`,
+      `<circle cx="${(cx + spread * 0.82).toFixed(1)}" cy="${(cy - s * 0.52).toFixed(1)}" r="${(s * 0.32).toFixed(1)}" fill="${strokeColor}"/>`,
+    );
+    return parts.join('');
+  }
+
+  parts.push(
+    `<path d="M ${cx.toFixed(1)} ${legBot.toFixed(1)} L ${tipX.toFixed(1)} ${legTop.toFixed(1)}" fill="none" stroke="${strokeColor}" stroke-width="1.5" stroke-linecap="round"/>`,
+  );
+
+  if (arm.heightOp === 'hdc' || arm.heightOp === 'dc') {
+    const capHalf = s * 0.42;
+    parts.push(
+      `<line x1="${(tipX - capHalf).toFixed(1)}" y1="${legTop.toFixed(1)}" x2="${(tipX + capHalf).toFixed(1)}" y2="${legTop.toFixed(1)}" stroke="${strokeColor}" stroke-width="1.35" stroke-linecap="round"/>`,
+    );
+    if (arm.heightOp === 'dc') {
+      const midX = cx + spread * 0.52;
+      const midY = cy - s * 0.05;
+      parts.push(
+        `<line x1="${(midX - s * 0.32).toFixed(1)}" y1="${(midY + s * 0.16).toFixed(1)}" x2="${(midX + s * 0.32).toFixed(1)}" y2="${(midY - s * 0.18).toFixed(1)}" stroke="${strokeColor}" stroke-width="1.3" stroke-linecap="round"/>`,
+      );
+    }
+  } else {
+    const crossY = cy - s * 0.35;
+    parts.push(
+      `<line x1="${(cx + spread * 0.92).toFixed(1)}" y1="${crossY.toFixed(1)}" x2="${(cx + spread * 0.12).toFixed(1)}" y2="${(crossY + s * 0.25).toFixed(1)}" stroke="${strokeColor}" stroke-width="1.3" stroke-linecap="round"/>`,
+    );
+  }
+  return parts.join('');
+}
+
 function renderJisSymbolMarkup(
   cx: number,
   cy: number,
@@ -24,31 +88,50 @@ function renderJisSymbolMarkup(
   strokeColor: string,
   size: number,
   anchor?: StitchAnchor,
+  arm0?: ArmSpec,
+  arm1?: ArmSpec,
 ): string {
   const s = size * 0.44;
   const parts: string[] = [];
 
-  if (anchor === 'BLO') {
-    parts.push(
-      `<path d="M ${(cx - s * 0.85).toFixed(1)} ${(cy + s * 1.15).toFixed(1)} Q ${cx.toFixed(1)} ${(cy + s * 1.65).toFixed(1)} ${(cx + s * 0.85).toFixed(1)} ${(cy + s * 1.15).toFixed(1)}" fill="none" stroke="#2E4A8F" stroke-width="1.25" stroke-linecap="round"/>`,
-    );
-  } else if (anchor === 'FLO') {
-    parts.push(
-      `<path d="M ${(cx - s * 0.85).toFixed(1)} ${(cy + s * 1.55).toFixed(1)} Q ${cx.toFixed(1)} ${(cy + s * 1.05).toFixed(1)} ${(cx + s * 0.85).toFixed(1)} ${(cy + s * 1.55).toFixed(1)}" fill="none" stroke="#B86B22" stroke-width="1.25" stroke-linecap="round"/>`,
-    );
-  }
-
   if (kind === 'inc') {
-    const legTop = cy - s * 0.95;
-    const legBot = cy + s * 0.92;
-    const spread = s * 0.85;
-    const crossY = cy - s * 0.35;
+    const leftArm: ArmSpec = arm0 ?? {
+      heightOp,
+      anchor: anchor ?? 'both',
+      color: strokeColor,
+      hasOverride: false,
+    };
+    const rightArm: ArmSpec = arm1 ?? leftArm;
+    const leftStroke = leftArm.hasOverride
+      ? leftArm.color
+      : leftArm.heightOp === 'dc' || leftArm.heightOp === 'hdc'
+        ? '#2E4A8F'
+        : strokeColor;
+    const rightStroke = rightArm.hasOverride
+      ? rightArm.color
+      : rightArm.heightOp === 'dc' || rightArm.heightOp === 'hdc'
+        ? '#2E4A8F'
+        : strokeColor;
+
+    if (leftArm.anchor === rightArm.anchor) {
+      const sharedArc = renderAnchorArcSvg(cx, cy + s * 1.15, s * 0.85, leftArm.anchor);
+      if (sharedArc) parts.push(sharedArc);
+    } else {
+      const leftArc = renderAnchorArcSvg(cx - s * 0.48, cy + s * 1.15, s * 0.45, leftArm.anchor);
+      const rightArc = renderAnchorArcSvg(cx + s * 0.48, cy + s * 1.15, s * 0.45, rightArm.anchor);
+      if (leftArc) parts.push(leftArc);
+      if (rightArc) parts.push(rightArc);
+    }
+
     parts.push(
-      `<path d="M ${cx.toFixed(1)} ${legBot.toFixed(1)} L ${(cx - spread).toFixed(1)} ${legTop.toFixed(1)} M ${cx.toFixed(1)} ${legBot.toFixed(1)} L ${(cx + spread).toFixed(1)} ${legTop.toFixed(1)}" fill="none" stroke="${strokeColor}" stroke-width="1.5" stroke-linecap="round"/>`,
-      `<line x1="${(cx - spread * 0.92).toFixed(1)}" y1="${crossY.toFixed(1)}" x2="${(cx - spread * 0.12).toFixed(1)}" y2="${(crossY + s * 0.25).toFixed(1)}" stroke="${strokeColor}" stroke-width="1.3" stroke-linecap="round"/>`,
-      `<line x1="${(cx + spread * 0.92).toFixed(1)}" y1="${crossY.toFixed(1)}" x2="${(cx + spread * 0.12).toFixed(1)}" y2="${(crossY + s * 0.25).toFixed(1)}" stroke="${strokeColor}" stroke-width="1.3" stroke-linecap="round"/>`,
+      renderIncArmSvg(cx, cy, s, -1, leftArm, leftStroke),
+      renderIncArmSvg(cx, cy, s, 1, rightArm, rightStroke),
     );
     return parts.join('');
+  }
+
+  if (anchor && anchor !== 'both') {
+    parts.push(renderAnchorArcSvg(cx, cy + s * 1.15, s * 0.85, anchor));
   }
 
   if (kind === 'dec') {
@@ -100,6 +183,19 @@ interface ExportOpSymbol {
   anchor: StitchAnchor;
   color: string;
   hasOverride: boolean;
+  arm0?: ArmSpec;
+  arm1?: ArmSpec;
+}
+
+function toArmSpec(st: StitchNode | undefined, roundAnchor?: StitchAnchor): ArmSpec {
+  const effAnchor: StitchAnchor =
+    st?.anchor && st.anchor !== 'both' ? st.anchor : roundAnchor ?? 'both';
+  return {
+    heightOp: st?.heightOp ?? 'sc',
+    anchor: effAnchor,
+    color: st?.color ?? '#3E6B5C',
+    hasOverride: Boolean(st?.hasColorOverride),
+  };
 }
 
 function extractRoundOpSymbols(ops: StitchKind[], stitches: StitchNode[], roundAnchor?: StitchAnchor): ExportOpSymbol[] {
@@ -109,18 +205,16 @@ function extractRoundOpSymbols(ops: StitchKind[], stitches: StitchNode[], roundA
     const st = stitches[cursor];
     if (op === 'inc') {
       const st2 = stitches[cursor + 1];
-      const effAnchor =
-        st?.anchor && st.anchor !== 'both'
-          ? st.anchor
-          : st2?.anchor && st2.anchor !== 'both'
-            ? st2.anchor
-            : roundAnchor ?? 'both';
+      const arm0 = toArmSpec(st, roundAnchor);
+      const arm1 = toArmSpec(st2 ?? st, roundAnchor);
       result.push({
         kind: 'inc',
-        heightOp: st?.heightOp ?? 'sc',
-        anchor: effAnchor,
-        color: st?.hasColorOverride ? st.color : st2?.hasColorOverride ? st2.color : st?.color ?? '#3E6B5C',
-        hasOverride: Boolean(st?.hasColorOverride || st2?.hasColorOverride),
+        heightOp: arm0.heightOp,
+        anchor: arm0.anchor !== 'both' ? arm0.anchor : arm1.anchor,
+        color: arm0.hasOverride ? arm0.color : arm1.hasOverride ? arm1.color : arm0.color,
+        hasOverride: arm0.hasOverride || arm1.hasOverride,
+        arm0,
+        arm1,
       });
       cursor += 2;
     } else {
@@ -223,13 +317,34 @@ export function generateFullCrochetSvg(pattern: CrochetPatternResult): string {
             : item.heightOp === 'dc' || item.heightOp === 'hdc'
               ? '#2E4A8F'
               : '#18181B';
-      if (item.hasOverride) {
+      if (item.kind === 'inc' && item.arm0 && item.arm1 && (item.arm0.hasOverride || item.arm1.hasOverride)) {
+        if (item.arm0.hasOverride && item.arm1.hasOverride && item.arm0.color !== item.arm1.color) {
+          lines.push(
+            `<circle cx="${(cx - symbolSize * 0.24).toFixed(1)}" cy="${cy.toFixed(1)}" r="${(symbolSize * 0.44).toFixed(1)}" fill="${escapeXml(item.arm0.color)}" fill-opacity="0.20"/>`,
+            `<circle cx="${(cx + symbolSize * 0.24).toFixed(1)}" cy="${cy.toFixed(1)}" r="${(symbolSize * 0.44).toFixed(1)}" fill="${escapeXml(item.arm1.color)}" fill-opacity="0.20"/>`,
+          );
+        } else {
+          lines.push(
+            `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(symbolSize * 0.62).toFixed(1)}" fill="${escapeXml(item.color)}" fill-opacity="0.18"/>`,
+          );
+        }
+      } else if (item.hasOverride) {
         lines.push(
           `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(symbolSize * 0.62).toFixed(1)}" fill="${escapeXml(item.color)}" fill-opacity="0.18"/>`,
         );
       }
       lines.push(
-        renderJisSymbolMarkup(cx, cy, item.kind, item.heightOp, strokeColor, symbolSize, item.anchor),
+        renderJisSymbolMarkup(
+          cx,
+          cy,
+          item.kind,
+          item.heightOp,
+          strokeColor,
+          symbolSize,
+          item.anchor,
+          item.arm0,
+          item.arm1,
+        ),
       );
     }
 

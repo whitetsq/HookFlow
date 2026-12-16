@@ -9,7 +9,7 @@ interface CircularSymbolChartProps {
   onSelectLoopId?: (loopId: number, roundNumber: number) => void;
 }
 
-interface OpRenderMeta {
+interface ArmRenderMeta {
   heightOp: StitchHeightOp;
   anchor: StitchAnchor;
   loopId: number | null;
@@ -17,34 +17,165 @@ interface OpRenderMeta {
   hasColorOverride: boolean;
 }
 
+interface OpRenderMeta {
+  heightOp: StitchHeightOp;
+  anchor: StitchAnchor;
+  loopId: number | null;
+  color: string;
+  hasColorOverride: boolean;
+  arm0?: ArmRenderMeta;
+  arm1?: ArmRenderMeta;
+}
+
+function toArmMeta(st: StitchNode | undefined, roundAnchor?: StitchAnchor): ArmRenderMeta {
+  const effAnchor: StitchAnchor =
+    st?.anchor && st.anchor !== 'both' ? st.anchor : roundAnchor ?? 'both';
+  return {
+    heightOp: st?.heightOp ?? 'sc',
+    anchor: effAnchor,
+    loopId: st?.id ?? null,
+    color: st?.color ?? '#3E6B5C',
+    hasColorOverride: Boolean(st?.hasColorOverride),
+  };
+}
+
 function buildOpMetaList(ops: StitchKind[], stitches: StitchNode[], roundAnchor?: StitchAnchor): OpRenderMeta[] {
   const list: OpRenderMeta[] = [];
   let stCur = 0;
   for (const op of ops) {
     const st = stitches[stCur];
-    const st2 = op === 'inc' ? stitches[stCur + 1] : undefined;
-    const effAnchor =
-      st?.anchor && st.anchor !== 'both'
-        ? st.anchor
-        : st2?.anchor && st2.anchor !== 'both'
-          ? st2.anchor
-          : roundAnchor ?? 'both';
-    list.push({
-      heightOp: st?.heightOp ?? 'sc',
-      anchor: effAnchor,
-      loopId: st?.id ?? null,
-      color: st?.hasColorOverride ? st.color : st2?.hasColorOverride ? st2.color : st?.color ?? '#27272A',
-      hasColorOverride: Boolean(st?.hasColorOverride || st2?.hasColorOverride),
-    });
-    stCur += op === 'inc' ? 2 : 1;
+    if (op === 'inc') {
+      const st2 = stitches[stCur + 1];
+      const arm0 = toArmMeta(st, roundAnchor);
+      const arm1 = toArmMeta(st2 ?? st, roundAnchor);
+      list.push({
+        heightOp: arm0.heightOp,
+        anchor: arm0.anchor !== 'both' ? arm0.anchor : arm1.anchor,
+        loopId: arm0.loopId,
+        color: arm0.hasColorOverride ? arm0.color : arm1.hasColorOverride ? arm1.color : arm0.color,
+        hasColorOverride: arm0.hasColorOverride || arm1.hasColorOverride,
+        arm0,
+        arm1,
+      });
+      stCur += 2;
+    } else {
+      const effAnchor = st?.anchor && st.anchor !== 'both' ? st.anchor : roundAnchor ?? 'both';
+      list.push({
+        heightOp: st?.heightOp ?? 'sc',
+        anchor: effAnchor,
+        loopId: st?.id ?? null,
+        color: st?.color ?? '#27272A',
+        hasColorOverride: Boolean(st?.hasColorOverride),
+      });
+      stCur += 1;
+    }
   }
   return list;
+}
+
+function renderSmallAnchorArc(cx: number, yBase: number, halfSpan: number, anchor: StitchAnchor, key: string) {
+  if (anchor === 'BLO') {
+    return (
+      <path
+        key={key}
+        d={`M ${cx - halfSpan} ${yBase} Q ${cx} ${yBase + halfSpan * 0.62} ${cx + halfSpan} ${yBase}`}
+        fill="none"
+        stroke="#2E4A8F"
+        strokeWidth={1.2}
+        strokeLinecap="round"
+      />
+    );
+  }
+  if (anchor === 'FLO') {
+    return (
+      <path
+        key={key}
+        d={`M ${cx - halfSpan} ${yBase + halfSpan * 0.5} Q ${cx} ${yBase - halfSpan * 0.12} ${cx + halfSpan} ${yBase + halfSpan * 0.5}`}
+        fill="none"
+        stroke="#B86B22"
+        strokeWidth={1.2}
+        strokeLinecap="round"
+      />
+    );
+  }
+  return null;
+}
+
+function renderIncArmNode(
+  s: number,
+  side: -1 | 1,
+  arm: ArmRenderMeta,
+  stroke: string,
+  key: string,
+) {
+  const spread = s * 0.62 * side;
+  const topY = -s * 0.68;
+  const botY = s * 0.72;
+  if (arm.heightOp === 'slst') {
+    return (
+      <g key={key}>
+        <line
+          x1={0}
+          y1={botY}
+          x2={spread * 0.72}
+          y2={-s * 0.28}
+          stroke={stroke}
+          strokeWidth={1.3}
+          strokeLinecap="round"
+        />
+        <circle cx={spread * 0.82} cy={-s * 0.42} r={s * 0.24} fill={stroke} />
+      </g>
+    );
+  }
+  return (
+    <g key={key}>
+      <path
+        d={`M 0 ${botY} L ${spread} ${topY}`}
+        fill="none"
+        stroke={stroke}
+        strokeWidth={1.45}
+        strokeLinecap="round"
+      />
+      {arm.heightOp === 'hdc' || arm.heightOp === 'dc' ? (
+        <>
+          <line
+            x1={spread - s * 0.28}
+            y1={topY}
+            x2={spread + s * 0.28}
+            y2={topY}
+            stroke={stroke}
+            strokeWidth={1.3}
+            strokeLinecap="round"
+          />
+          {arm.heightOp === 'dc' && (
+            <line
+              x1={spread * 0.52 - s * 0.22}
+              y1={s * 0.08}
+              x2={spread * 0.52 + s * 0.22}
+              y2={-s * 0.16}
+              stroke={stroke}
+              strokeWidth={1.2}
+              strokeLinecap="round"
+            />
+          )}
+        </>
+      ) : (
+        <path
+          d={`M ${spread * 1.03} ${-s * 0.16} L ${spread * 0.19} ${-s * 0.34}`}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.2}
+          strokeLinecap="round"
+        />
+      )}
+    </g>
+  );
 }
 
 /**
  * Authentic JIS / Japanese & Craft Yarn Council Standard Crochet Symbol Renderer:
  *  - sc (短针): balanced cross ×
- *  - sc inc (加针 V): two slanted crossed-legs sharing ONE bottom insertion foot
+ *  - sc inc (加针 V): two slanted crossed-legs sharing ONE bottom insertion foot (supports per-arm color/height/anchor!)
  *  - sc2tog (减针 A): two slanted crossed-legs rising from TWO feet and merging at ONE top apex
  *  - hdc (中长针 T): T-post
  *  - dc (长针 F): T-post with central diagonal slash
@@ -65,28 +196,93 @@ function renderJisSymbol(
   isSelectedLoop = false,
   overrideColor?: string,
   onClick?: (e: React.MouseEvent) => void,
+  incArms?: {
+    arm0: ArmRenderMeta;
+    arm1: ArmRenderMeta;
+    selectedLoopId?: number | null;
+    onSelectArm?: (loopId: number, e: React.MouseEvent) => void;
+  },
 ) {
   const s = size;
   const opacity = dimmed ? 0.35 : 1;
 
-  const anchorArc =
-    anchor === 'BLO' ? (
-      <path
-        d={`M ${-s * 0.48} ${s * 0.96} Q 0 ${s * 1.28} ${s * 0.48} ${s * 0.96}`}
-        fill="none"
-        stroke="#2E4A8F"
-        strokeWidth={1.2}
-        strokeLinecap="round"
-      />
-    ) : anchor === 'FLO' ? (
-      <path
-        d={`M ${-s * 0.48} ${s * 1.24} Q 0 ${s * 0.92} ${s * 0.48} ${s * 1.24}`}
-        fill="none"
-        stroke="#B86B22"
-        strokeWidth={1.2}
-        strokeLinecap="round"
-      />
-    ) : null;
+  if (kind === 'inc' && incArms) {
+    const { arm0, arm1, selectedLoopId, onSelectArm } = incArms;
+    const sel0 = selectedLoopId != null && arm0.loopId === selectedLoopId;
+    const sel1 = selectedLoopId != null && arm1.loopId === selectedLoopId;
+    const leftStroke = arm0.hasColorOverride
+      ? arm0.color
+      : arm0.heightOp === 'dc' || arm0.heightOp === 'hdc'
+        ? '#2E4A8F'
+        : '#3E6B5C';
+    const rightStroke = arm1.hasColorOverride
+      ? arm1.color
+      : arm1.heightOp === 'dc' || arm1.heightOp === 'hdc'
+        ? '#2E4A8F'
+        : '#3E6B5C';
+
+    const anchorsEl =
+      arm0.anchor === arm1.anchor ? (
+        renderSmallAnchorArc(0, s * 0.96, s * 0.48, arm0.anchor, `${key}-a`)
+      ) : (
+        <>
+          {renderSmallAnchorArc(-s * 0.36, s * 0.96, s * 0.32, arm0.anchor, `${key}-a0`)}
+          {renderSmallAnchorArc(s * 0.36, s * 0.96, s * 0.32, arm1.anchor, `${key}-a1`)}
+        </>
+      );
+
+    return (
+      <g
+        key={key}
+        opacity={opacity}
+        transform={`translate(${x.toFixed(1)}, ${y.toFixed(1)}) rotate(${angleDeg.toFixed(1)})`}
+        className={onSelectArm ? 'cursor-pointer' : undefined}
+      >
+        {(sel0 || sel1) && (
+          <circle
+            cx={sel0 && !sel1 ? -s * 0.3 : sel1 && !sel0 ? s * 0.3 : 0}
+            cy={0}
+            r={s * 0.95}
+            fill="#2E4A8F"
+            fillOpacity={0.14}
+            stroke="#2E4A8F"
+            strokeWidth={1.3}
+          />
+        )}
+        {arm0.hasColorOverride && (
+          <circle cx={-s * 0.3} cy={-s * 0.15} r={s * 0.52} fill={arm0.color} fillOpacity={0.22} />
+        )}
+        {arm1.hasColorOverride && (
+          <circle cx={s * 0.3} cy={-s * 0.15} r={s * 0.52} fill={arm1.color} fillOpacity={0.22} />
+        )}
+        {renderIncArmNode(s, -1, arm0, leftStroke, `${key}-l`)}
+        {renderIncArmNode(s, 1, arm1, rightStroke, `${key}-r`)}
+        {anchorsEl}
+        {onSelectArm && arm0.loopId != null && (
+          <rect
+            x={-Math.max(s * 1.1, 6)}
+            y={-Math.max(s * 1.1, 6)}
+            width={Math.max(s * 1.1, 6)}
+            height={Math.max(s * 2.2, 12)}
+            fill="transparent"
+            onClick={(e) => onSelectArm(arm0.loopId!, e)}
+          />
+        )}
+        {onSelectArm && arm1.loopId != null && (
+          <rect
+            x={0}
+            y={-Math.max(s * 1.1, 6)}
+            width={Math.max(s * 1.1, 6)}
+            height={Math.max(s * 2.2, 12)}
+            fill="transparent"
+            onClick={(e) => onSelectArm(arm1.loopId!, e)}
+          />
+        )}
+      </g>
+    );
+  }
+
+  const anchorArc = renderSmallAnchorArc(0, s * 0.96, s * 0.48, anchor ?? 'both', `${key}-arc`);
 
   const halo = isSelectedLoop ? (
     <circle
@@ -150,7 +346,7 @@ function renderJisSymbol(
     );
   }
 
-  // JIS Standard Single Crochet Increase (2 sc in 1 st): V-frame with crossed ticks on both arms
+  // Fallback Legend JIS Single Crochet Increase (2 sc in 1 st)
   if (kind === 'inc') {
     const stroke = overrideColor ?? '#3E6B5C';
     return wrap(
@@ -456,6 +652,18 @@ export const CircularSymbolChart: React.FC<CircularSymbolChartProps> = ({
                             onSelectLoopId?.(meta.loopId!, rd.roundNumber);
                           }
                         : undefined,
+                      op === 'inc' && meta?.arm0 && meta?.arm1
+                        ? {
+                            arm0: meta.arm0,
+                            arm1: meta.arm1,
+                            selectedLoopId,
+                            onSelectArm: (loopId, e) => {
+                              e.stopPropagation();
+                              onSelectRound(rd.roundNumber);
+                              onSelectLoopId?.(loopId, rd.roundNumber);
+                            },
+                          }
+                        : undefined,
                     );
                   })}
 
@@ -592,6 +800,18 @@ export const CircularSymbolChart: React.FC<CircularSymbolChartProps> = ({
                             e.stopPropagation();
                             onSelectRound(rd.roundNumber);
                             onSelectLoopId?.(meta.loopId!, rd.roundNumber);
+                          }
+                        : undefined,
+                      op === 'inc' && meta?.arm0 && meta?.arm1
+                        ? {
+                            arm0: meta.arm0,
+                            arm1: meta.arm1,
+                            selectedLoopId,
+                            onSelectArm: (loopId, e) => {
+                              e.stopPropagation();
+                              onSelectRound(rd.roundNumber);
+                              onSelectLoopId?.(loopId, rd.roundNumber);
+                            },
                           }
                         : undefined,
                     );

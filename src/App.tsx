@@ -5,9 +5,12 @@ import { ImageToCrochetStudio } from './components/ImageToCrochetStudio';
 import { ResearchAtlasView } from './components/ResearchAtlasView';
 import { Studio3DWorkspace } from './components/Studio3DWorkspace';
 import {
+  applyAnchorOverride,
+  applyHeightOpOverride,
   compileCrochetPattern,
   compileParsedMesh,
   getMirroredStitchId,
+  migrateOverridesByLocator,
   profileToCrossSections,
 } from './core/crochetEngine';
 import { compileMeshGeodesicReeb } from './core/geodesicReebEngine';
@@ -15,8 +18,10 @@ import { analyzeMeshForCrochet, parseObjTriangles, parseStlTriangles } from './c
 import { relaxCrochetPatternPBD } from './core/pbdPhysics';
 import { buildSampleObjMesh, PRESET_MODELS, YARN_GAUGES } from './core/presets';
 import {
+  buildMeshGeometrySource,
   loadAutosavedProject,
   parseProjectFile,
+  reconstructMeshFromGeometrySource,
   saveAutosavedProject,
   serializeProjectFile,
   type HookFlowProjectSnapshot,
@@ -84,11 +89,45 @@ function getDefaultSnapshot(): HookFlowProjectSnapshot {
 function cloneSnapshot(s: HookFlowProjectSnapshot): HookFlowProjectSnapshot {
   return {
     ...s,
+    geometrySource:
+      s.geometrySource?.kind === 'mesh'
+        ? {
+            ...s.geometrySource,
+            vertices: [...s.geometrySource.vertices],
+            triangles: [...s.geometrySource.triangles],
+          }
+        : s.geometrySource?.kind === 'profile'
+          ? {
+              kind: 'profile',
+              profile: s.geometrySource.profile.map((p) => ({ ...p })),
+            }
+          : s.geometrySource
+            ? { ...s.geometrySource }
+            : undefined,
     editableProfile: s.editableProfile.map((p) => ({ ...p })),
     carrierOverrides: { ...s.carrierOverrides },
     stitchOverrides: { ...s.stitchOverrides },
     anchorOverrides: { ...(s.anchorOverrides ?? {}) },
   };
+}
+
+function resolveMeshForSnapshot(snap: HookFlowProjectSnapshot): ParsedMeshSummary | null {
+  if (snap.sourceKind !== 'mesh') return null;
+  if (snap.geometrySource?.kind === 'mesh') {
+    const restored = reconstructMeshFromGeometrySource(
+      snap.geometrySource,
+      snap.heightCm,
+      snap.meshColor,
+    );
+    if (restored) return restored;
+  }
+  const bmId =
+    snap.selectedBenchmarkId ??
+    (snap.geometrySource?.kind === 'benchmark' ? snap.geometrySource.benchmarkId : null);
+  if (bmId) {
+    return buildBenchmarkMeshSummary(bmId);
+  }
+  return null;
 }
 
 export default function App() {
@@ -98,15 +137,13 @@ export default function App() {
       return { snap: getDefaultSnapshot(), mesh: null as ParsedMeshSummary | null };
     }
     if (saved.sourceKind === 'mesh') {
-      if (saved.selectedBenchmarkId) {
-        const rehydrated = buildBenchmarkMeshSummary(saved.selectedBenchmarkId);
-        if (rehydrated) {
-          return { snap: saved, mesh: rehydrated };
-        }
+      const rehydrated = resolveMeshForSnapshot(saved);
+      if (rehydrated) {
+        return { snap: saved, mesh: rehydrated };
       }
-      // Uploaded local mesh geometry isn't persisted in localStorage; fall back cleanly to preset
+      // Autosave entry missing mesh geometry (e.g., older storage format): fall back cleanly to default preset
       return {
-        snap: { ...saved, sourceKind: 'preset' as const, selectedBenchmarkId: null },
+        snap: getDefaultSnapshot(),
         mesh: null as ParsedMeshSummary | null,
       };
     }
@@ -174,11 +211,28 @@ export default function App() {
     canUndoAction?: boolean;
   } | null>(null);
 
+  const currentGeometrySource = useMemo(() => {
+    if (sourceKind === 'mesh') {
+      if (selectedBenchmarkId) {
+        return { kind: 'benchmark' as const, benchmarkId: selectedBenchmarkId };
+      }
+      if (parsedMesh) {
+        return buildMeshGeometrySource(parsedMesh) ?? undefined;
+      }
+      return undefined;
+    }
+    if (sourceKind === 'preset') {
+      return { kind: 'preset' as const, presetId: selectedPresetId };
+    }
+    return { kind: 'profile' as const, profile: editableProfile };
+  }, [sourceKind, selectedBenchmarkId, parsedMesh, selectedPresetId, editableProfile]);
+
   const currentSnapshot = useMemo<HookFlowProjectSnapshot>(
     () => ({
       sourceKind,
       selectedPresetId,
       selectedBenchmarkId,
+      geometrySource: currentGeometrySource,
       editableProfile,
       customTitle,
       customSubtitle,
@@ -198,6 +252,7 @@ export default function App() {
       sourceKind,
       selectedPresetId,
       selectedBenchmarkId,
+      currentGeometrySource,
       editableProfile,
       customTitle,
       customSubtitle,
@@ -234,12 +289,14 @@ export default function App() {
 
   const applySnapshot = useCallback((snap: HookFlowProjectSnapshot) => {
     const clean = cloneSnapshot(snap);
-    if (clean.sourceKind === 'mesh' && clean.selectedBenchmarkId) {
-      const rehydrated = buildBenchmarkMeshSummary(clean.selectedBenchmarkId);
-      if (rehydrated) {
-        setParsedMesh(rehydrated);
+    let nextMesh: ParsedMeshSummary | null = null;
+    if (clean.sourceKind === 'mesh') {
+      nextMesh = resolveMeshForSnapshot(clean);
+      if (!nextMesh) {
+        throw new Error('该三维网格工程缺少可恢复的几何数据，已中止恢复以保护当前工作区。');
       }
     }
+    setParsedMesh(nextMesh);
     setSourceKind(clean.sourceKind);
     setSelectedPresetId(clean.selectedPresetId);
     setSelectedBenchmarkId(clean.selectedBenchmarkId);
@@ -434,6 +491,8 @@ export default function App() {
         const summary = analyzeMeshForCrochet(file.name, 'obj', vertices, triangles, heightCm, meshColor);
         pushUndoSnapshot();
         setParsedMesh(summary);
+        setCustomTitle(file.name.replace(/\.obj$/i, ''));
+        setCustomSubtitle('导入 OBJ 网格');
         setSourceKind('mesh');
         setSelectedBenchmarkId(null);
         resetOverridesWithNotice('导入网格');
@@ -444,6 +503,8 @@ export default function App() {
         const summary = analyzeMeshForCrochet(file.name, 'stl', vertices, triangles, heightCm, meshColor);
         pushUndoSnapshot();
         setParsedMesh(summary);
+        setCustomTitle(file.name.replace(/\.stl$/i, ''));
+        setCustomSubtitle('导入 STL 网格');
         setSourceKind('mesh');
         setSelectedBenchmarkId(null);
         resetOverridesWithNotice('导入网格');
@@ -467,6 +528,8 @@ export default function App() {
     }
     pushUndoSnapshot();
     setParsedMesh(summary);
+    setCustomTitle(bm.name);
+    setCustomSubtitle(bm.badge);
     setMeshColor(bm.defaultColor);
     setHeightCm(bm.heightCm);
     setOpenTop(bm.openTop);
@@ -490,6 +553,8 @@ export default function App() {
     );
     pushUndoSnapshot();
     setParsedMesh(summary);
+    setCustomTitle('CeramicAmphora');
+    setCustomSubtitle('示例 OBJ 陶罐');
     setHeightCm(14);
     setOpenTop(true);
     setSourceKind('mesh');
@@ -536,32 +601,18 @@ export default function App() {
     });
   };
 
-  const handleSetLoopHeightOp = (loopId: number, op: StitchHeightOp, mirror?: boolean) => {
+  const handleSetLoopHeightOp = (loopId: number, op: StitchHeightOp | null, mirror?: boolean) => {
     pushUndoSnapshot();
     setWorkspaceNotice(null);
     const targets = resolveLoopTargets(loopId, mirror);
-    setStitchOverrides((prev) => {
-      const next = { ...prev };
-      for (const id of targets) {
-        if (op === 'sc') delete next[id];
-        else next[id] = op;
-      }
-      return next;
-    });
+    setStitchOverrides((prev) => applyHeightOpOverride(prev, targets, op));
   };
 
-  const handleSetLoopAnchor = (loopId: number, anchor: StitchAnchor, mirror?: boolean) => {
+  const handleSetLoopAnchor = (loopId: number, anchor: StitchAnchor | null, mirror?: boolean) => {
     pushUndoSnapshot();
     setWorkspaceNotice(null);
     const targets = resolveLoopTargets(loopId, mirror);
-    setAnchorOverrides((prev) => {
-      const next = { ...prev };
-      for (const id of targets) {
-        if (anchor === 'both') delete next[id];
-        else next[id] = anchor;
-      }
-      return next;
-    });
+    setAnchorOverrides((prev) => applyAnchorOverride(prev, targets, anchor));
   };
 
   const handleBatchRoundColor = (roundNumber: number, hex: string | null) => {
@@ -579,34 +630,22 @@ export default function App() {
     });
   };
 
-  const handleBatchRoundHeightOp = (roundNumber: number, op: StitchHeightOp) => {
+  const handleBatchRoundHeightOp = (roundNumber: number, op: StitchHeightOp | null) => {
     const rd = pattern.rounds.find((r) => r.roundNumber === roundNumber);
     if (!rd) return;
     pushUndoSnapshot();
     setWorkspaceNotice(null);
-    setStitchOverrides((prev) => {
-      const next = { ...prev };
-      for (const st of rd.stitches) {
-        if (op === 'sc') delete next[st.id];
-        else next[st.id] = op;
-      }
-      return next;
-    });
+    const targets = rd.stitches.map((st) => st.id);
+    setStitchOverrides((prev) => applyHeightOpOverride(prev, targets, op));
   };
 
-  const handleBatchRoundAnchor = (roundNumber: number, anchor: StitchAnchor) => {
+  const handleBatchRoundAnchor = (roundNumber: number, anchor: StitchAnchor | null) => {
     const rd = pattern.rounds.find((r) => r.roundNumber === roundNumber);
     if (!rd) return;
     pushUndoSnapshot();
     setWorkspaceNotice(null);
-    setAnchorOverrides((prev) => {
-      const next = { ...prev };
-      for (const st of rd.stitches) {
-        if (anchor === 'both') delete next[st.id];
-        else next[st.id] = anchor;
-      }
-      return next;
-    });
+    const targets = rd.stitches.map((st) => st.id);
+    setAnchorOverrides((prev) => applyAnchorOverride(prev, targets, anchor));
   };
 
   const handleApplyCraftQuickFix = (issue: CraftAuditIssue) => {
@@ -650,8 +689,10 @@ export default function App() {
     try {
       const raw = await file.text();
       const loaded = parseProjectFile(raw);
-      pushUndoSnapshot();
+      const prevSnap = cloneSnapshot(snapshotRef.current);
       applySnapshot(loaded);
+      setUndoStack((prev) => [...prev.slice(-39), prevSnap]);
+      setRedoStack([]);
       setActiveRound(999);
       setWorkspaceNotice({
         kind: 'info',
@@ -779,6 +820,45 @@ export default function App() {
             editableProfile={editableProfile}
             onChangeProfile={(nextProfile) => {
               pushUndoSnapshot();
+              if (countActiveOverrides() > 0 && sourceKind !== 'mesh') {
+                const presetMatch =
+                  sourceKind === 'preset'
+                    ? PRESET_MODELS.find((p) => p.id === selectedPresetId)
+                    : undefined;
+                const nextSections = profileToCrossSections(nextProfile, heightCm, 84);
+                const nextPreview = compileCrochetPattern({
+                  title: presetMatch ? presetMatch.name : customTitle,
+                  subtitle: presetMatch
+                    ? `${presetMatch.englishName} · ${presetMatch.category}`
+                    : customSubtitle,
+                  sections: nextSections,
+                  heightCm,
+                  gauge,
+                  staggered,
+                  direction,
+                  roundJoinMode,
+                  openTop,
+                  accents: presetMatch ? presetMatch.accents : [],
+                });
+                const migrated = migrateOverridesByLocator(
+                  pattern,
+                  nextPreview,
+                  carrierOverrides,
+                  stitchOverrides,
+                  anchorOverrides,
+                );
+                setCarrierOverrides(migrated.carrierOverrides);
+                setStitchOverrides(migrated.stitchOverrides);
+                setAnchorOverrides(migrated.anchorOverrides);
+                setWorkspaceNotice({
+                  kind: migrated.droppedCount > 0 ? 'warning' : 'info',
+                  text:
+                    migrated.droppedCount > 0
+                      ? `轮廓变更后已按空间位置迁移 ${migrated.migratedCount} 处单针修改，${migrated.droppedCount} 处超出新轮廓已清理（可按 Ctrl+Z 撤销）。`
+                      : `轮廓变更后已按空间位置自动迁移 ${migrated.migratedCount} 处单针修改（可按 Ctrl+Z 撤销）。`,
+                  canUndoAction: true,
+                });
+              }
               setEditableProfile(nextProfile);
             }}
             openTop={openTop}
