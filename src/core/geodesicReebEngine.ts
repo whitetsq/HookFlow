@@ -1,12 +1,26 @@
 import { auditCrochetCraft } from './craftAudit';
+import { compileCrochetProgram, replayAndVerifyCrochetProgram } from './crochetProgram';
 import {
   formatRoundFromStitches,
   scheduleRoundOperations,
   validateCrochetGraph,
 } from './crochetEngine';
+import {
+  computeLoopMeridionalStep,
+  resampleLoopUniform,
+  solveGeometricReebGraph,
+  type GeometricReebBranch,
+  type IsoLoop,
+  type IsoPoint,
+  type Vec3,
+} from './reebTopologySolver';
 import type {
   BranchAttachment,
   BranchAttachmentInterval,
+  BranchRealizabilityStatus,
+  BranchRealizabilitySummary,
+  BranchStabilityAnomaly,
+  BranchStabilityDiagnostics,
   CrochetPatternResult,
   CrochetRound,
   CSNContainer,
@@ -92,38 +106,7 @@ function formatAttachmentIntervalsCn(
   if (wrapsAround) {
     return `${joined}（跨圈首尾，共 ${stitchCount} 针）`;
   }
-  return intervals.length > 1 ? `${joined}（共 ${stitchCount} 针）` : `${joined}（共 ${stitchCount} 针）`;
-}
-
-interface Vec3 {
-  x: number;
-  y: number;
-  z: number;
-}
-
-interface WeldedMesh {
-  verts: Vec3[];
-  normals: Vec3[];
-  tris: Array<[number, number, number]>;
-  adj: Array<Array<{ to: number; dist: number }>>;
-}
-
-interface IsoPoint {
-  pos: Vec3;
-  normal: Vec3;
-}
-
-interface IsoLoop {
-  id: number;
-  levelIndex: number;
-  isoValue: number;
-  points: IsoPoint[];
-  perimeterNorm: number;
-  centroid: Vec3;
-  meanNormal: Vec3;
-  parentLoopIds: number[];
-  childLoopIds: number[];
-  branchId: number;
+  return `${joined}（共 ${stitchCount} 针）`;
 }
 
 const BRANCH_PALETTE = [
@@ -135,528 +118,162 @@ const BRANCH_PALETTE = [
   '#9E4B4B', // Branch 5 (Terracotta)
 ];
 
-/**
- * Spatial vertex welding (merges duplicate STL/OBJ vertices within 1e-4 tolerance)
- * and builds surface adjacency + area-weighted vertex normals.
- */
-function weldMeshAndBuildAdjacency(
-  rawVerts: Vec3[],
-  rawTris: Array<[number, number, number]>,
-): WeldedMesh {
-  const keyMap = new Map<string, number>();
-  const oldToNew = new Int32Array(rawVerts.length);
-  const verts: Vec3[] = [];
+const MAX_TOTAL_DISCRETIZED_ROUNDS = 96;
 
-  for (let i = 0; i < rawVerts.length; i++) {
-    const v = rawVerts[i];
-    const key = `${Math.round(v.x * 10000)}_${Math.round(v.y * 10000)}_${Math.round(v.z * 10000)}`;
-    let idx = keyMap.get(key);
-    if (idx === undefined) {
-      idx = verts.length;
-      keyMap.set(key, idx);
-      verts.push({ x: v.x, y: v.y, z: v.z });
-    }
-    oldToNew[i] = idx;
-  }
-
-  const tris: Array<[number, number, number]> = [];
-  const edgeSet = new Set<string>();
-  const adj: Array<Array<{ to: number; dist: number }>> = Array.from({ length: verts.length }, () => []);
-  const normals: Vec3[] = Array.from({ length: verts.length }, () => ({ x: 0, y: 0, z: 0 }));
-
-  const addEdge = (u: number, v: number) => {
-    const a = Math.min(u, v);
-    const b = Math.max(u, v);
-    const k = `${a}_${b}`;
-    if (edgeSet.has(k)) return;
-    edgeSet.add(k);
-    const va = verts[a];
-    const vb = verts[b];
-    const d = Math.hypot(vb.x - va.x, vb.y - va.y, vb.z - va.z);
-    adj[a].push({ to: b, dist: d });
-    adj[b].push({ to: a, dist: d });
+function cloneIsoLoop(src: IsoLoop, newId: number, levelIndex: number): IsoLoop {
+  return {
+    id: newId,
+    levelIndex,
+    isoValue: src.isoValue,
+    points: src.points.map((p) => ({
+      pos: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
+      normal: { x: p.normal.x, y: p.normal.y, z: p.normal.z },
+    })),
+    perimeterNorm: src.perimeterNorm,
+    centroid: { x: src.centroid.x, y: src.centroid.y, z: src.centroid.z },
+    meanNormal: { x: src.meanNormal.x, y: src.meanNormal.y, z: src.meanNormal.z },
+    parentLoopIds: [],
+    childLoopIds: [],
+    branchId: src.branchId,
+    isClosed: src.isClosed,
   };
-
-  for (const [i0, i1, i2] of rawTris) {
-    const a = oldToNew[i0];
-    const b = oldToNew[i1];
-    const c = oldToNew[i2];
-    if (a === undefined || b === undefined || c === undefined) continue;
-    if (a === b || b === c || c === a) continue;
-    tris.push([a, b, c]);
-
-    addEdge(a, b);
-    addEdge(b, c);
-    addEdge(c, a);
-
-    // Area-weighted face normal
-    const va = verts[a];
-    const vb = verts[b];
-    const vc = verts[c];
-    const e1x = vb.x - va.x;
-    const e1y = vb.y - va.y;
-    const e1z = vb.z - va.z;
-    const e2x = vc.x - va.x;
-    const e2y = vc.y - va.y;
-    const e2z = vc.z - va.z;
-    const nx = e1y * e2z - e1z * e2y;
-    const ny = e1z * e2x - e1x * e2z;
-    const nz = e1x * e2y - e1y * e2x;
-
-    normals[a].x += nx;
-    normals[a].y += ny;
-    normals[a].z += nz;
-    normals[b].x += nx;
-    normals[b].y += ny;
-    normals[b].z += nz;
-    normals[c].x += nx;
-    normals[c].y += ny;
-    normals[c].z += nz;
-  }
-
-  // Ensure normals point outward (check signed volume or radial alignment)
-  let radialDot = 0;
-  for (let i = 0; i < verts.length; i++) {
-    const n = normals[i];
-    const len = Math.hypot(n.x, n.y, n.z) || 1;
-    n.x /= len;
-    n.y /= len;
-    n.z /= len;
-    radialDot += verts[i].x * n.x + (verts[i].y - 0.5) * n.y + verts[i].z * n.z;
-  }
-  if (radialDot < 0) {
-    for (const n of normals) {
-      n.x = -n.x;
-      n.y = -n.y;
-      n.z = -n.z;
-    }
-  }
-
-  return { verts, normals, tris, adj };
 }
 
-/**
- * Multi-source binary-heap Dijkstra geodesic field + umbrella Laplacian harmonic smoothing.
- * Seeds all vertices in the base band (bottom 4.5% for bottom-up, top 4.5% for top-down)
- * so both single-trunk AND two-legged meshes march naturally upward and merge/split cleanly.
- */
-function computeGeodesicHarmonicField(
-  mesh: WeldedMesh,
-  direction: GrowthDirection,
-): { field: Float64Array; maxGeodesicNorm: number } {
-  const n = mesh.verts.length;
-  const dist = new Float64Array(n).fill(Infinity);
-  const visited = new Uint8Array(n);
-
-  // Binary min-heap of [distance, vertexIdx]
-  const heapV: number[] = [];
-  const heapD: number[] = [];
-  const push = (v: number, d: number) => {
-    let i = heapV.length;
-    heapV.push(v);
-    heapD.push(d);
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (heapD[p] <= heapD[i]) break;
-      [heapV[p], heapV[i]] = [heapV[i], heapV[p]];
-      [heapD[p], heapD[i]] = [heapD[i], heapD[p]];
-      i = p;
-    }
-  };
-  const pop = (): [number, number] => {
-    const v = heapV[0];
-    const d = heapD[0];
-    const lastV = heapV.pop()!;
-    const lastD = heapD.pop()!;
-    if (heapV.length > 0) {
-      heapV[0] = lastV;
-      heapD[0] = lastD;
-      let i = 0;
-      const len = heapV.length;
-      while (true) {
-        const l = i * 2 + 1;
-        const r = l + 1;
-        let sm = i;
-        if (l < len && heapD[l] < heapD[sm]) sm = l;
-        if (r < len && heapD[r] < heapD[sm]) sm = r;
-        if (sm === i) break;
-        [heapV[i], heapV[sm]] = [heapV[sm], heapV[i]];
-        [heapD[i], heapD[sm]] = [heapD[sm], heapD[i]];
-        i = sm;
-      }
-    }
-    return [v, d];
-  };
-
-  // Seed base vertices (bottom band for bottom-up, top band for top-down)
-  const seedBand = 0.045;
-  const seeds: number[] = [];
-  for (let i = 0; i < n; i++) {
-    const y = mesh.verts[i].y;
-    const isSeed = direction === 'bottom-up' ? y <= seedBand : y >= 1 - seedBand;
-    if (isSeed) {
-      seeds.push(i);
-      dist[i] = 0;
-      push(i, 0);
-    }
-  }
-  if (seeds.length === 0 && n > 0) {
-    let best = 0;
-    for (let i = 1; i < n; i++) {
-      const better =
-        direction === 'bottom-up'
-          ? mesh.verts[i].y < mesh.verts[best].y
-          : mesh.verts[i].y > mesh.verts[best].y;
-      if (better) best = i;
-    }
-    dist[best] = 0;
-    push(best, 0);
-  }
-
-  while (heapV.length > 0) {
-    const [u, d] = pop();
-    if (visited[u]) continue;
-    visited[u] = 1;
-    for (const edge of mesh.adj[u]) {
-      const nd = d + edge.dist;
-      if (nd < dist[edge.to]) {
-        dist[edge.to] = nd;
-        push(edge.to, nd);
-      }
-    }
-  }
-
-  // Handle any isolated components safely by falling back to height
-  let maxGeodesic = 0;
-  for (let i = 0; i < n; i++) {
-    if (Number.isFinite(dist[i]) && dist[i] > maxGeodesic) {
-      maxGeodesic = dist[i];
-    }
-  }
-  if (maxGeodesic < 1e-4) maxGeodesic = 1;
-
-  for (let i = 0; i < n; i++) {
-    if (!Number.isFinite(dist[i])) {
-      dist[i] = (direction === 'bottom-up' ? mesh.verts[i].y : 1 - mesh.verts[i].y) * maxGeodesic;
-    }
-  }
-
-  // Normalize to [0, 1] and apply 28 iterations of umbrella Laplacian harmonic smoothing
-  // (eliminates flat-cap Surface-Nets voxel ripples while preserving true surface geodesic flow)
-  const field = new Float64Array(n);
-  const pinned = new Uint8Array(n);
-  for (let i = 0; i < n; i++) {
-    field[i] = dist[i] / maxGeodesic;
-    if (field[i] <= 0.001 || field[i] >= 0.999) pinned[i] = 1;
-  }
-
-  const scratch = new Float64Array(n);
-  for (let iter = 0; iter < 28; iter++) {
-    for (let i = 0; i < n; i++) {
-      if (pinned[i] || mesh.adj[i].length === 0) {
-        scratch[i] = field[i];
-        continue;
-      }
-      let sum = 0;
-      const nb = mesh.adj[i];
-      for (let k = 0; k < nb.length; k++) sum += field[nb[k].to];
-      scratch[i] = field[i] * 0.4 + (sum / nb.length) * 0.6;
-    }
-    field.set(scratch);
-  }
-
-  // Re-normalize smoothed field strictly to [0, 1]
-  let fMin = Infinity;
-  let fMax = -Infinity;
-  for (let i = 0; i < n; i++) {
-    if (field[i] < fMin) fMin = field[i];
-    if (field[i] > fMax) fMax = field[i];
-  }
-  const span = Math.max(fMax - fMin, 1e-5);
-  for (let i = 0; i < n; i++) {
-    field[i] = (field[i] - fMin) / span;
-  }
-
-  return { field, maxGeodesicNorm: maxGeodesic };
-}
-
-/**
- * Marching Triangles multi-loop iso-contour extractor.
- * Uses canonical undirected mesh edge keys so disconnected branches (left ear vs right ear,
- * mug body vs handle) chain into 100% distinct closed 3D loops with zero spatial confusion.
- */
-function extractIsoLoopsAtLevel(
-  mesh: WeldedMesh,
-  field: Float64Array,
-  isoValue: number,
+function interpolateIsoLoops(
+  a: IsoLoop,
+  b: IsoLoop,
+  frac: number,
+  newId: number,
   levelIndex: number,
-  nextLoopIdRef: { id: number },
-  minPerimeterNorm: number,
-): IsoLoop[] {
-  interface CrossingSeg {
-    keyA: string;
-    keyB: string;
-    ptA: IsoPoint;
-    ptB: IsoPoint;
-    used: boolean;
-  }
+): IsoLoop {
+  const sampleCount = 48;
+  const ptsA = resampleLoopUniform(a.points, sampleCount);
+  const ptsB = resampleLoopUniform(b.points, sampleCount, ptsA[0]?.pos);
 
-  const segs: CrossingSeg[] = [];
-  const edgeToSegs = new Map<string, number[]>();
+  const points: IsoPoint[] = [];
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  let nxSum = 0;
+  let nySum = 0;
+  let nzSum = 0;
 
-  const evalEdge = (u: number, v: number, fu: number, fv: number): { key: string; pt: IsoPoint } => {
-    const a = Math.min(u, v);
-    const b = Math.max(u, v);
-    const key = `${a}_${b}`;
-    const t = Math.max(0, Math.min(1, (isoValue - fu) / (fv - fu || 1e-8)));
-    const vu = mesh.verts[u];
-    const vv = mesh.verts[v];
-    const nu = mesh.normals[u];
-    const nv = mesh.normals[v];
-    const nx = nu.x + (nv.x - nu.x) * t;
-    const ny = nu.y + (nv.y - nu.y) * t;
-    const nz = nu.z + (nv.z - nu.z) * t;
+  for (let i = 0; i < sampleCount; i++) {
+    const pa = ptsA[i];
+    const pb = ptsB[i];
+    const x = pa.pos.x + (pb.pos.x - pa.pos.x) * frac;
+    const y = pa.pos.y + (pb.pos.y - pa.pos.y) * frac;
+    const z = pa.pos.z + (pb.pos.z - pa.pos.z) * frac;
+    const nx = pa.normal.x + (pb.normal.x - pa.normal.x) * frac;
+    const ny = pa.normal.y + (pb.normal.y - pa.normal.y) * frac;
+    const nz = pa.normal.z + (pb.normal.z - pa.normal.z) * frac;
     const nLen = Math.hypot(nx, ny, nz) || 1;
-    return {
-      key,
-      pt: {
-        pos: {
-          x: vu.x + (vv.x - vu.x) * t,
-          y: vu.y + (vv.y - vu.y) * t,
-          z: vu.z + (vv.z - vu.z) * t,
-        },
-        normal: { x: nx / nLen, y: ny / nLen, z: nz / nLen },
-      },
-    };
-  };
-
-  for (const [i0, i1, i2] of mesh.tris) {
-    let f0 = field[i0];
-    let f1 = field[i1];
-    let f2 = field[i2];
-    // Perturb exact ties to guarantee clean 2-edge crossings
-    if (Math.abs(f0 - isoValue) < 1e-6) f0 = isoValue + 1e-6;
-    if (Math.abs(f1 - isoValue) < 1e-6) f1 = isoValue + 1e-6;
-    if (Math.abs(f2 - isoValue) < 1e-6) f2 = isoValue + 1e-6;
-
-    const crossings: Array<{ key: string; pt: IsoPoint }> = [];
-    if ((f0 < isoValue) !== (f1 < isoValue)) crossings.push(evalEdge(i0, i1, f0, f1));
-    if ((f1 < isoValue) !== (f2 < isoValue)) crossings.push(evalEdge(i1, i2, f1, f2));
-    if ((f2 < isoValue) !== (f0 < isoValue)) crossings.push(evalEdge(i2, i0, f2, f0));
-
-    if (crossings.length === 2) {
-      const segIdx = segs.length;
-      const seg: CrossingSeg = {
-        keyA: crossings[0].key,
-        keyB: crossings[1].key,
-        ptA: crossings[0].pt,
-        ptB: crossings[1].pt,
-        used: false,
-      };
-      segs.push(seg);
-      const listA = edgeToSegs.get(seg.keyA) ?? [];
-      listA.push(segIdx);
-      edgeToSegs.set(seg.keyA, listA);
-      const listB = edgeToSegs.get(seg.keyB) ?? [];
-      listB.push(segIdx);
-      edgeToSegs.set(seg.keyB, listB);
-    }
-  }
-
-  // Chain segments into closed loops via shared edge keys
-  const loops: IsoLoop[] = [];
-  for (let s = 0; s < segs.length; s++) {
-    if (segs[s].used) continue;
-    segs[s].used = true;
-    const pts: IsoPoint[] = [segs[s].ptA, segs[s].ptB];
-    let curKey = segs[s].keyB;
-    const startKey = segs[s].keyA;
-
-    let guard = 0;
-    while (curKey !== startKey && guard++ < segs.length + 2) {
-      const candidates = edgeToSegs.get(curKey);
-      if (!candidates) break;
-      let nextIdx = -1;
-      for (const ci of candidates) {
-        if (!segs[ci].used) {
-          nextIdx = ci;
-          break;
-        }
-      }
-      if (nextIdx === -1) break;
-      const ns = segs[nextIdx];
-      ns.used = true;
-      if (ns.keyA === curKey) {
-        pts.push(ns.ptB);
-        curKey = ns.keyB;
-      } else {
-        pts.push(ns.ptA);
-        curKey = ns.keyA;
-      }
-    }
-
-    // Remove duplicate closing point if closed
-    if (curKey === startKey && pts.length > 3) {
-      pts.pop();
-    }
-    if (pts.length < 4) continue;
-
-    // Measure perimeter and centroid
-    let perim = 0;
-    let cx = 0;
-    let cy = 0;
-    let cz = 0;
-    let nx = 0;
-    let ny = 0;
-    let nz = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i].pos;
-      const b = pts[(i + 1) % pts.length].pos;
-      perim += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
-      cx += a.x;
-      cy += a.y;
-      cz += a.z;
-      nx += pts[i].normal.x;
-      ny += pts[i].normal.y;
-      nz += pts[i].normal.z;
-    }
-
-    if (perim < minPerimeterNorm) continue;
-
-    cx /= pts.length;
-    cy /= pts.length;
-    cz /= pts.length;
-    const nLen = Math.hypot(nx, ny, nz) || 1;
-    nx /= nLen;
-    ny /= nLen;
-    nz /= nLen;
-
-    // Canonical winding orientation: ensure counter-clockwise around loop's main axis (positive Y / outward normal)
-    let signedAreaY = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i].pos;
-      const b = pts[(i + 1) % pts.length].pos;
-      signedAreaY += (a.x - cx) * (b.z - cz) - (b.x - cx) * (a.z - cz);
-    }
-    if (signedAreaY > 0) {
-      pts.reverse();
-    }
-
-    // Smooth polyline lightly (1 Laplacian pass) so Marching Triangles staircase vanishes
-    const smoothed: IsoPoint[] = pts.map((p, i) => {
-      const prev = pts[(i - 1 + pts.length) % pts.length];
-      const next = pts[(i + 1) % pts.length];
-      return {
-        pos: {
-          x: prev.pos.x * 0.2 + p.pos.x * 0.6 + next.pos.x * 0.2,
-          y: prev.pos.y * 0.2 + p.pos.y * 0.6 + next.pos.y * 0.2,
-          z: prev.pos.z * 0.2 + p.pos.z * 0.6 + next.pos.z * 0.2,
-        },
-        normal: p.normal,
-      };
-    });
-
-    loops.push({
-      id: nextLoopIdRef.id++,
-      levelIndex,
-      isoValue,
-      points: smoothed,
-      perimeterNorm: perim,
-      centroid: { x: cx, y: cy, z: cz },
-      meanNormal: { x: nx, y: ny, z: nz },
-      parentLoopIds: [],
-      childLoopIds: [],
-      branchId: -1,
-    });
-  }
-
-  return loops;
-}
-
-/**
- * Compute minimum 3D Euclidean distance between two sampled closed iso-loops.
- */
-function minDistanceBetweenLoops(a: IsoLoop, b: IsoLoop): number {
-  const stepA = Math.max(1, Math.floor(a.points.length / 20));
-  const stepB = Math.max(1, Math.floor(b.points.length / 20));
-  let best = Infinity;
-  for (let i = 0; i < a.points.length; i += stepA) {
-    const pa = a.points[i].pos;
-    for (let j = 0; j < b.points.length; j += stepB) {
-      const pb = b.points[j].pos;
-      const d = Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z);
-      if (d < best) best = d;
-    }
-  }
-  return best;
-}
-
-/**
- * Resample a closed 3D polyline uniformly by arc length into exactly `count` points,
- * aligned so index 0 starts closest to `alignRef` (minimizes seam twist between consecutive rounds!).
- */
-function resampleLoopUniform(
-  pts: IsoPoint[],
-  count: number,
-  alignRef?: Vec3,
-): IsoPoint[] {
-  const m = pts.length;
-  const cumLen = new Float64Array(m + 1);
-  for (let i = 0; i < m; i++) {
-    const a = pts[i].pos;
-    const b = pts[(i + 1) % m].pos;
-    cumLen[i + 1] = cumLen[i] + Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
-  }
-  const total = cumLen[m] || 1e-6;
-
-  // Pick arc-length offset minimizing distance to alignRef (keeps stitch seam aligned cleanly!)
-  let startArc = 0;
-  if (alignRef) {
-    let bestD = Infinity;
-    for (let i = 0; i < m; i++) {
-      const p = pts[i].pos;
-      const d = Math.hypot(p.x - alignRef.x, p.y - alignRef.y, p.z - alignRef.z);
-      if (d < bestD) {
-        bestD = d;
-        startArc = cumLen[i];
-      }
-    }
-  }
-
-  const out: IsoPoint[] = [];
-  for (let k = 0; k < count; k++) {
-    const target = (startArc + (k / count) * total) % total;
-    // Binary search segment containing target
-    let lo = 0;
-    let hi = m - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (cumLen[mid] <= target) lo = mid;
-      else hi = mid - 1;
-    }
-    const segLen = cumLen[lo + 1] - cumLen[lo] || 1e-6;
-    const frac = (target - cumLen[lo]) / segLen;
-    const a = pts[lo];
-    const b = pts[(lo + 1) % m];
-    const nx = a.normal.x + (b.normal.x - a.normal.x) * frac;
-    const ny = a.normal.y + (b.normal.y - a.normal.y) * frac;
-    const nz = a.normal.z + (b.normal.z - a.normal.z) * frac;
-    const nLen = Math.hypot(nx, ny, nz) || 1;
-    out.push({
-      pos: {
-        x: a.pos.x + (b.pos.x - a.pos.x) * frac,
-        y: a.pos.y + (b.pos.y - a.pos.y) * frac,
-        z: a.pos.z + (b.pos.z - a.pos.z) * frac,
-      },
+    points.push({
+      pos: { x, y, z },
       normal: { x: nx / nLen, y: ny / nLen, z: nz / nLen },
     });
+    cx += x;
+    cy += y;
+    cz += z;
+    nxSum += nx / nLen;
+    nySum += ny / nLen;
+    nzSum += nz / nLen;
   }
+
+  let perim = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const p0 = points[i].pos;
+    const p1 = points[(i + 1) % sampleCount].pos;
+    perim += Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+  }
+  const mnLen = Math.hypot(nxSum, nySum, nzSum) || 1;
+
+  return {
+    id: newId,
+    levelIndex,
+    isoValue: a.isoValue + (b.isoValue - a.isoValue) * frac,
+    points,
+    perimeterNorm: perim,
+    centroid: { x: cx / sampleCount, y: cy / sampleCount, z: cz / sampleCount },
+    meanNormal: { x: nxSum / mnLen, y: nySum / mnLen, z: nzSum / mnLen },
+    parentLoopIds: [],
+    childLoopIds: [],
+    branchId: a.branchId,
+    isClosed: a.isClosed && b.isClosed,
+  };
+}
+
+/**
+ * Discretize a single Stage-1 GeometricReebBranch into `plannedRounds` uniformly spaced crochet loops
+ * along its meridional surface-arc parameter, smoothly interpolating between bracketing high-res loops.
+ */
+function discretizeBranchLoops(
+  branch: GeometricReebBranch,
+  plannedRounds: number,
+  nextLoopIdRef: { id: number },
+): IsoLoop[] {
+  const src = branch.loops;
+  const m = src.length;
+  if (m === 0 || plannedRounds <= 0) return [];
+
+  if (plannedRounds === 1) {
+    return [cloneIsoLoop(src[Math.floor(m / 2)], nextLoopIdRef.id++, 0)];
+  }
+  if (m === 1) {
+    return Array.from({ length: plannedRounds }, (_, j) =>
+      cloneIsoLoop(src[0], nextLoopIdRef.id++, j),
+    );
+  }
+
+  const cumS = new Float64Array(m);
+  for (let i = 1; i < m; i++) {
+    cumS[i] = cumS[i - 1] + computeLoopMeridionalStep(src[i - 1], src[i]);
+  }
+  const totalS = cumS[m - 1];
+
+  const out: IsoLoop[] = [];
+  for (let j = 0; j < plannedRounds; j++) {
+    const u = j / (plannedRounds - 1);
+    const id = nextLoopIdRef.id++;
+    if (totalS < 1e-6) {
+      const idx = Math.min(m - 1, Math.round(u * (m - 1)));
+      out.push(cloneIsoLoop(src[idx], id, j));
+      continue;
+    }
+
+    const targetS = u * totalS;
+    let lo = 0;
+    let hi = m - 1;
+    while (lo < hi - 1) {
+      const mid = (lo + hi) >> 1;
+      if (cumS[mid] <= targetS) lo = mid;
+      else hi = mid;
+    }
+    const segLen = cumS[hi] - cumS[lo];
+    const frac = segLen > 1e-7 ? Math.max(0, Math.min(1, (targetS - cumS[lo]) / segLen)) : 0;
+
+    if (frac <= 0.02) {
+      out.push(cloneIsoLoop(src[lo], id, j));
+    } else if (frac >= 0.98) {
+      out.push(cloneIsoLoop(src[hi], id, j));
+    } else {
+      out.push(interpolateIsoLoops(src[lo], src[hi], frac, id, j));
+    }
+  }
+
+  for (let j = 1; j < out.length; j++) {
+    out[j - 1].childLoopIds.push(out[j].id);
+    out[j].parentLoopIds.push(out[j - 1].id);
+  }
+
   return out;
 }
 
 /**
- * Compile an arbitrary watertight 3D triangle mesh into a multi-branch CSN v1/v2 Crochet Pattern
- * via Geodesic/Harmonic Time Field + Marching Triangles + Reeb Graph Split/Merge + BLO & Adaptive HeightOps.
+ * Compile an arbitrary 3D triangle mesh into a multi-branch CSN v1/v2 Crochet Pattern via two decoupled stages:
+ * - Stage 1 (`solveGeometricReebGraph`): Gauge-independent high-resolution Reeb Graph topology extraction.
+ * - Stage 2 (Craft Realizability & Per-Branch Discretization): Evaluates physical stitch/row realizability
+ *   against `(heightCm, gauge)` and discretizes every geometric branch cleanly without dropping handles or ears.
  */
 export function compileMeshGeodesicReeb(
   parsed: ParsedMeshSummary,
@@ -675,267 +292,27 @@ export function compileMeshGeodesicReeb(
     return null;
   }
 
-  const welded = weldMeshAndBuildAdjacency(parsed.normalizedVertices, parsed.triangles);
-  if (welded.verts.length < 12 || welded.tris.length < 12) {
+  // Stage 1: Gauge-independent high-resolution geometric Reeb topology
+  const geoGraph = solveGeometricReebGraph(
+    parsed.normalizedVertices,
+    parsed.triangles,
+    direction,
+    openTop,
+  );
+  if (!geoGraph || geoGraph.branches.length === 0) {
     return null;
   }
 
-  const { field, maxGeodesicNorm } = computeGeodesicHarmonicField(welded, direction);
-  const maxGeodesicCm = Math.max(maxGeodesicNorm * heightCm, heightCm * 0.9);
-  const numLevels = Math.max(8, Math.min(48, Math.round(maxGeodesicCm / gauge.rowHeightCm)));
-  const rowStepNorm = maxGeodesicNorm / numLevels;
-  const minPerimeterNorm = (gauge.stitchWidthCm * 4.2) / Math.max(heightCm, 1);
+  const { welded, maxGeodesicNorm, geodesicPeakCount } = geoGraph;
+  const branchCount = geoGraph.branches.length;
 
-  const nextLoopIdRef = { id: 0 };
-  const levels: IsoLoop[][] = [];
-
-  for (let lv = 0; lv < numLevels; lv++) {
-    // Sample iso-values strictly inside (0.035 .. 0.975) so caps and rims yield crisp closed loops
-    const isoVal = 0.035 + (lv / Math.max(1, numLevels - 1)) * (openTop ? 0.94 : 0.93);
-    const extracted = extractIsoLoopsAtLevel(
-      welded,
-      field,
-      isoVal,
-      lv,
-      nextLoopIdRef,
-      minPerimeterNorm,
-    );
-    if (extracted.length > 0) {
-      levels.push(extracted);
-    }
-  }
-
-  if (levels.length < 4) {
-    return null;
-  }
-
-  // 1. Build Reeb Graph level-to-level parent/child links (detecting Split & Merge!)
-  const loopById = new Map<number, IsoLoop>();
-  for (const lv of levels) {
-    for (const lp of lv) loopById.set(lp.id, lp);
-  }
-
-  const linkThreshold = Math.max(rowStepNorm * 2.8, 0.14);
-  for (let k = 1; k < levels.length; k++) {
-    const prevLoops = levels[k - 1];
-    const currLoops = levels[k];
-
-    // Precompute distance matrix
-    const distMat: number[][] = currLoops.map((c) =>
-      prevLoops.map((p) => minDistanceBetweenLoops(c, p)),
-    );
-
-    const linkedPairs = new Set<string>();
-    const addLink = (p: IsoLoop, c: IsoLoop) => {
-      const key = `${p.id}_${c.id}`;
-      if (linkedPairs.has(key)) return;
-      linkedPairs.add(key);
-      p.childLoopIds.push(c.id);
-      c.parentLoopIds.push(p.id);
-    };
-
-    // Every curr connects to its closest prev within threshold
-    for (let ci = 0; ci < currLoops.length; ci++) {
-      let bestP = -1;
-      let bestD = Infinity;
-      for (let pi = 0; pi < prevLoops.length; pi++) {
-        if (distMat[ci][pi] < bestD) {
-          bestD = distMat[ci][pi];
-          bestP = pi;
-        }
-      }
-      if (bestP >= 0 && bestD <= linkThreshold) {
-        addLink(prevLoops[bestP], currLoops[ci]);
-      }
-    }
-
-    // Every prev with no child connects to its closest curr within threshold (captures Merge!)
-    for (let pi = 0; pi < prevLoops.length; pi++) {
-      if (prevLoops[pi].childLoopIds.length > 0) continue;
-      let bestC = -1;
-      let bestD = Infinity;
-      for (let ci = 0; ci < currLoops.length; ci++) {
-        if (distMat[ci][pi] < bestD) {
-          bestD = distMat[ci][pi];
-          bestC = ci;
-        }
-      }
-      if (bestC >= 0 && bestD <= linkThreshold) {
-        addLink(prevLoops[pi], currLoops[bestC]);
-      }
-    }
-  }
-
-  // 1b. Reeb Graph Persistence Pruning:
-  // Remove transient low-persistence saddle bubbles (chains of <= 3 levels that split from a parent
-  // and immediately re-merge into a descendant while carrying < 28% of the sibling contour perimeter)
-  // as well as 1-level micro-stubs/seeds at rims or smooth SDF junctions.
-  const removeLoopIds = (idsToRemove: Set<number>) => {
-    for (const remId of idsToRemove) {
-      const rem = loopById.get(remId);
-      if (!rem) continue;
-      for (const pid of rem.parentLoopIds) {
-        const p = loopById.get(pid);
-        if (p) p.childLoopIds = p.childLoopIds.filter((id) => id !== remId);
-      }
-      for (const cid of rem.childLoopIds) {
-        const c = loopById.get(cid);
-        if (c) c.parentLoopIds = c.parentLoopIds.filter((id) => id !== remId);
-      }
-      loopById.delete(remId);
-    }
-    for (let k = 0; k < levels.length; k++) {
-      levels[k] = levels[k].filter((l) => !idsToRemove.has(l.id));
-    }
-  };
-
-  let prunedAny = true;
-  let prunePass = 0;
-  while (prunedAny && prunePass < 6) {
-    prunedAny = false;
-    prunePass++;
-
-    // Pass A: Multi-level low-persistence split->merge bubble chains (up to 3 levels)
-    const bubbleRemove = new Set<number>();
-    for (let k = 0; k < levels.length; k++) {
-      const lv = levels[k];
-      if (lv.length <= 1) continue;
-      const maxPerimAtStart = Math.max(...lv.map((l) => l.perimeterNorm));
-
-      for (const startLoop of lv) {
-        if (bubbleRemove.has(startLoop.id)) continue;
-        if (startLoop.parentLoopIds.length !== 1) continue;
-        const parent = loopById.get(startLoop.parentLoopIds[0]);
-        if (!parent || parent.childLoopIds.length <= 1) continue;
-        if (startLoop.perimeterNorm >= maxPerimAtStart * 0.32) continue;
-
-        // Follow 1-to-1 chain forward up to 3 levels to see if it re-merges into a shared descendant
-        const chain: IsoLoop[] = [startLoop];
-        let curr = startLoop;
-        let isShortBubble = false;
-
-        while (chain.length <= 3) {
-          if (curr.childLoopIds.length !== 1) break;
-          const next = loopById.get(curr.childLoopIds[0]);
-          if (!next) break;
-          if (next.parentLoopIds.length > 1) {
-            // Re-merged into a node with another incoming branch!
-            isShortBubble = true;
-            break;
-          }
-          if (chain.length === 3) break;
-          chain.push(next);
-          curr = next;
-        }
-
-        if (isShortBubble) {
-          // Verify every level in the bubble has a larger surviving sibling contour
-          let safeToPrune = true;
-          for (const node of chain) {
-            const nodeLevel = levels.find((arr) => arr.some((x) => x.id === node.id));
-            if (!nodeLevel || nodeLevel.length <= 1) {
-              safeToPrune = false;
-              break;
-            }
-            const levelMax = Math.max(...nodeLevel.map((x) => x.perimeterNorm));
-            if (node.perimeterNorm >= levelMax * 0.32) {
-              safeToPrune = false;
-              break;
-            }
-          }
-          if (safeToPrune) {
-            for (const node of chain) bubbleRemove.add(node.id);
-          }
-        }
-      }
-    }
-
-    if (bubbleRemove.size > 0) {
-      removeLoopIds(bubbleRemove);
-      prunedAny = true;
-      continue;
-    }
-
-    // Pass B: 1-level micro-stubs and isolated micro-seeds
-    for (let k = 0; k < levels.length; k++) {
-      const lv = levels[k];
-      if (lv.length <= 1) continue;
-      const maxPerim = Math.max(...lv.map((l) => l.perimeterNorm));
-      const toRemove = new Set<number>();
-
-      for (const lp of lv) {
-        if (lp.perimeterNorm >= maxPerim * 0.45) continue;
-        const isOneLevelStub =
-          lp.parentLoopIds.length <= 1 &&
-          lp.childLoopIds.length === 0 &&
-          (lp.parentLoopIds.length === 0 ||
-            (loopById.get(lp.parentLoopIds[0])?.childLoopIds.length ?? 0) > 1);
-        const isOneLevelSeed =
-          lp.parentLoopIds.length === 0 &&
-          lp.childLoopIds.length === 1 &&
-          (loopById.get(lp.childLoopIds[0])?.parentLoopIds.length ?? 0) > 1;
-
-        if (isOneLevelStub || isOneLevelSeed) {
-          toRemove.add(lp.id);
-        }
-      }
-
-      if (toRemove.size > 0 && toRemove.size < lv.length) {
-        removeLoopIds(toRemove);
-        prunedAny = true;
-      }
-    }
-  }
-
-  // 2. Assign Reeb Branch IDs cleanly
-  let nextBranchId = 0;
-  const branchParents = new Map<number, Set<number>>();
-  const branchChildren = new Map<number, Set<number>>();
-  const ensureBranch = (bid: number) => {
-    if (!branchParents.has(bid)) branchParents.set(bid, new Set());
-    if (!branchChildren.has(bid)) branchChildren.set(bid, new Set());
-  };
-
-  for (const lv of levels) {
-    for (const lp of lv) {
-      if (lp.parentLoopIds.length === 0) {
-        // Root / new seed branch
-        lp.branchId = nextBranchId++;
-        ensureBranch(lp.branchId);
-      } else if (lp.parentLoopIds.length === 1) {
-        const p = loopById.get(lp.parentLoopIds[0])!;
-        if (p.childLoopIds.length === 1) {
-          // 1 -> 1 continuation
-          lp.branchId = p.branchId;
-        } else {
-          // 1 -> N SPLIT: spawn distinct child branch IDs
-          lp.branchId = nextBranchId++;
-          ensureBranch(lp.branchId);
-          ensureBranch(p.branchId);
-          branchParents.get(lp.branchId)!.add(p.branchId);
-          branchChildren.get(p.branchId)!.add(lp.branchId);
-        }
-      } else {
-        // N -> 1 MERGE: spawn merged continuation branch (or adopt largest parent branch)
-        lp.branchId = nextBranchId++;
-        ensureBranch(lp.branchId);
-        for (const pid of lp.parentLoopIds) {
-          const p = loopById.get(pid)!;
-          ensureBranch(p.branchId);
-          branchParents.get(lp.branchId)!.add(p.branchId);
-          branchChildren.get(p.branchId)!.add(lp.branchId);
-        }
-      }
-    }
-  }
-
-  // Assign readable branch labels & subtle palette differentiation for secondary branches
-  const branchCount = nextBranchId;
+  // Assign readable branch labels & topology visualization palette (never mixed into real yarn color)
   const branchLabelMap = new Map<number, string>();
   const branchColorMap = new Map<number, string>();
-  for (let b = 0; b < branchCount; b++) {
-    const parents = branchParents.get(b)?.size ?? 0;
-    const children = branchChildren.get(b)?.size ?? 0;
+  for (const gb of geoGraph.branches) {
+    const b = gb.id;
+    const parents = gb.parentBranchIds.length;
+    const children = gb.childBranchIds.length;
     if (b === 0) {
       branchLabelMap.set(b, branchCount === 1 ? '主体' : parents === 0 && children === 0 ? '主体' : '主干 B0');
       branchColorMap.set(b, baseYarnColor);
@@ -951,13 +328,127 @@ export function compileMeshGeodesicReeb(
     }
   }
 
-  // 3. Compile IsoLoops (ordered by levelIndex asc, branchId asc) into CrochetRounds & StitchNodes
-  const orderedLoops: IsoLoop[] = [];
-  for (const lv of levels) {
-    const sortedLv = [...lv].sort((a, b) => a.branchId - b.branchId || a.centroid.x - b.centroid.x);
-    orderedLoops.push(...sortedLv);
+  // Stage 2A: Compute physical per-branch round budgets & craft realizability metrics
+  const rawBranchRounds = new Map<number, number>();
+  let totalRawRounds = 0;
+  for (const gb of geoGraph.branches) {
+    const physicalLenCm = gb.surfaceLengthNorm * heightCm;
+    const rawR = Math.max(0.5, physicalLenCm / gauge.rowHeightCm);
+    rawBranchRounds.set(gb.id, rawR);
+    totalRawRounds += rawR;
   }
 
+  const budgetScale =
+    totalRawRounds > MAX_TOTAL_DISCRETIZED_ROUNDS ? MAX_TOTAL_DISCRETIZED_ROUNDS / totalRawRounds : 1;
+  const levelSamplingClamped = totalRawRounds > MAX_TOTAL_DISCRETIZED_ROUNDS;
+
+  const plannedRoundsByBranch = new Map<number, number>();
+  const branchRealizability: BranchRealizabilitySummary[] = [];
+
+  for (const gb of geoGraph.branches) {
+    const physicalLengthCm = Number((gb.surfaceLengthNorm * heightCm).toFixed(2));
+    const minPerimeterCm = Number((gb.minPerimeterNorm * heightCm).toFixed(2));
+    const meanPerimeterCm = Number((gb.meanPerimeterNorm * heightCm).toFixed(2));
+    const estimatedMinStitches = Number((minPerimeterCm / gauge.stitchWidthCm).toFixed(1));
+    const estimatedMeanStitches = Number((meanPerimeterCm / gauge.stitchWidthCm).toFixed(1));
+    const estimatedRawRounds = Number((rawBranchRounds.get(gb.id) ?? 1).toFixed(1));
+
+    const minRoundsFloor = branchCount === 1 ? 8 : 2;
+    const plannedRounds = Math.max(
+      minRoundsFloor,
+      Math.round((rawBranchRounds.get(gb.id) ?? minRoundsFloor) * budgetScale),
+    );
+    plannedRoundsByBranch.set(gb.id, plannedRounds);
+
+    const lbl = branchLabelMap.get(gb.id) ?? `B${gb.id}`;
+    let status: BranchRealizabilityStatus = 'ok';
+    let recommendation: string | undefined;
+
+    if (branchCount > 1 && (estimatedMeanStitches < 5.2 || estimatedRawRounds < 1.5)) {
+      status = 'very_narrow';
+      recommendation = `${lbl}（平均周长 ${meanPerimeterCm}cm，约 ${estimatedMeanStitches} 针 × 理论 ${estimatedRawRounds} 圈）在当前 ${gauge.hookMm}mm 针距下偏细/偏短：系统已完整保留该分支拓扑（按最低 ${plannedRounds} 圈展开），建议调大成品高度、改用更细线材，或单独钩织后缝合。`;
+    } else if (branchCount > 1 && (estimatedMeanStitches < 6.8 || estimatedRawRounds < 2.4)) {
+      status = 'tight';
+      recommendation = `${lbl}（平均周长 ${meanPerimeterCm}cm，约 ${estimatedMeanStitches} 针 × ${plannedRounds} 圈）在当前针距下略紧凑，实钩时建议控制拉线张力或适当增大成品尺寸。`;
+    }
+
+    branchRealizability.push({
+      branchId: gb.id,
+      branchLabel: lbl,
+      physicalLengthCm,
+      minPerimeterCm,
+      meanPerimeterCm,
+      estimatedMinStitches,
+      estimatedMeanStitches,
+      estimatedRawRounds,
+      plannedRounds,
+      isHandleCycle: gb.isHandleCycle,
+      isTerminal: gb.isTerminal,
+      status,
+      recommendation,
+    });
+  }
+
+  // Stage 2B: Discretize each geometric branch independently & wire exact split/merge junctions
+  const nextLoopIdRef = { id: 0 };
+  const discretizedByBranch = new Map<number, IsoLoop[]>();
+  const loopById = new Map<number, IsoLoop>();
+
+  for (const gb of geoGraph.branches) {
+    const planned = plannedRoundsByBranch.get(gb.id) ?? 2;
+    const loops = discretizeBranchLoops(gb, planned, nextLoopIdRef);
+    discretizedByBranch.set(gb.id, loops);
+    for (const lp of loops) {
+      loopById.set(lp.id, lp);
+    }
+  }
+
+  for (const gb of geoGraph.branches) {
+    const childLoops = discretizedByBranch.get(gb.id);
+    if (!childLoops || childLoops.length === 0) continue;
+    const cFirst = childLoops[0];
+    for (const pBid of gb.parentBranchIds) {
+      const parentLoops = discretizedByBranch.get(pBid);
+      if (!parentLoops || parentLoops.length === 0) continue;
+      const pLast = parentLoops[parentLoops.length - 1];
+      if (!pLast.childLoopIds.includes(cFirst.id)) pLast.childLoopIds.push(cFirst.id);
+      if (!cFirst.parentLoopIds.includes(pLast.id)) cFirst.parentLoopIds.push(pLast.id);
+    }
+  }
+
+  // Kahn's priority-queue topological sort keyed by (isoValue, branchId, centroid.x):
+  // strictly guarantees parent.roundIndex < child.roundIndex for every DAG edge!
+  const inDegree = new Map<number, number>();
+  const ready: IsoLoop[] = [];
+  for (const lp of loopById.values()) {
+    const deg = lp.parentLoopIds.length;
+    inDegree.set(lp.id, deg);
+    if (deg === 0) ready.push(lp);
+  }
+
+  const orderedLoops: IsoLoop[] = [];
+  while (ready.length > 0) {
+    ready.sort(
+      (a, b) =>
+        a.isoValue - b.isoValue || a.branchId - b.branchId || a.centroid.x - b.centroid.x || a.id - b.id,
+    );
+    const curr = ready.shift()!;
+    orderedLoops.push(curr);
+    for (const cid of curr.childLoopIds) {
+      const nextDeg = (inDegree.get(cid) ?? 1) - 1;
+      inDegree.set(cid, nextDeg);
+      if (nextDeg === 0) {
+        const cl = loopById.get(cid);
+        if (cl) ready.push(cl);
+      }
+    }
+  }
+
+  if (orderedLoops.length < 4) {
+    return null;
+  }
+
+  // 3. Compile ordered discretized IsoLoops into CrochetRounds & StitchNodes
   const sceneScale = 2.2 / Math.max(heightCm, 1);
   const rounds: CrochetRound[] = [];
   const loopToRound = new Map<number, CrochetRound>();
@@ -980,7 +471,6 @@ export function compileMeshGeodesicReeb(
     const branchColor = branchColorMap.get(isoLoop.branchId) ?? baseYarnColor;
     const branchLabel = branchLabelMap.get(isoLoop.branchId) ?? `B${isoLoop.branchId}`;
 
-    // Gather parent stitch pool (ensuring strict DAG order: parent.roundIndex < rIdx)
     let parentStitchesPool: StitchNode[] = [];
     let isSplitChild = false;
     let isMergeChild = false;
@@ -990,7 +480,6 @@ export function compileMeshGeodesicReeb(
       const pRound = loopToRound.get(pLoop.id)!;
       if (pLoop.childLoopIds.length > 1) {
         isSplitChild = true;
-        // Partition parent stitches across sibling split branches by nearest 3D sample point (single source of truth)
         const siblings = pLoop.childLoopIds.map((cid) => loopById.get(cid)!).filter(Boolean);
         const partitionBySibling = new Map<number, StitchNode[]>();
         for (const sib of siblings) partitionBySibling.set(sib.id, []);
@@ -1017,7 +506,38 @@ export function compileMeshGeodesicReeb(
           partitionBySibling.get(bestSibId)?.push(pst);
         }
 
-        // Order this sibling's parent pool cyclically so cross-seam attachments flow continuously (e.g. 27, 28, 1..11)
+        // Guarantee every split sibling receives at least 2 parent stitches even on extreme coarse gauges
+        for (const sib of siblings) {
+          const pool = partitionBySibling.get(sib.id)!;
+          if (pool.length === 0 && pRound.stitches.length >= siblings.length) {
+            // Find closest stitch from largest sibling pool and transfer it
+            let largestSib = siblings[0];
+            for (const cand of siblings) {
+              if ((partitionBySibling.get(cand.id)?.length ?? 0) > (partitionBySibling.get(largestSib.id)?.length ?? 0)) {
+                largestSib = cand;
+              }
+            }
+            const donor = partitionBySibling.get(largestSib.id)!;
+            if (donor.length >= 2) {
+              let bestIdx = 0;
+              let bestD = Infinity;
+              for (let i = 0; i < donor.length; i++) {
+                const pst = donor[i];
+                const d = Math.hypot(
+                  pst.position[0] / (heightCm * sceneScale) - sib.centroid.x,
+                  pst.position[1] / (heightCm * sceneScale) - sib.centroid.y,
+                  pst.position[2] / (heightCm * sceneScale) - sib.centroid.z,
+                );
+                if (d < bestD) {
+                  bestD = d;
+                  bestIdx = i;
+                }
+              }
+              pool.push(donor.splice(bestIdx, 1)[0]);
+            }
+          }
+        }
+
         const rawPool = partitionBySibling.get(isoLoop.id) ?? [];
         const stitchByOneBased = new Map<number, StitchNode>();
         for (const st of pRound.stitches) stitchByOneBased.set(st.indexInRound + 1, st);
@@ -1083,9 +603,10 @@ export function compileMeshGeodesicReeb(
       for (const pl of parentLoops) {
         const pr = loopToRound.get(pl.id)!;
         parentStitchesPool.push(...pr.stitches);
-        mergeParts.push(`${branchLabelMap.get(pl.branchId) ?? `B${pl.branchId}`}（R${pr.roundNumber}，${pr.stitchCount} 针）`);
+        mergeParts.push(
+          `${branchLabelMap.get(pl.branchId) ?? `B${pl.branchId}`}（R${pr.roundNumber}，${pr.stitchCount} 针）`,
+        );
       }
-      // Order merged parent pool around merged loop centroid so angular pairing stays coherent
       const cxScene = isoLoop.centroid.x * heightCm * sceneScale;
       const czScene = isoLoop.centroid.z * heightCm * sceneScale;
       parentStitchesPool.sort(
@@ -1105,18 +626,14 @@ export function compileMeshGeodesicReeb(
       });
     }
 
-    // Determine target stitch count
     let targetCount = Math.max(6, Math.round(perimCm / gauge.stitchWidthCm));
     const isSeedRound = parentStitchesPool.length === 0;
     const isOpenRimSeed = isSeedRound && openTop && direction === 'top-down';
     if (isSeedRound && !isOpenRimSeed) {
       targetCount = Math.max(6, Math.min(12, Math.round(perimCm / gauge.stitchWidthCm)));
     }
-    // Use exact parent pool length so parent fan-out never exceeds 2x without silent edge stripping
     const prevCount = isSeedRound ? 0 : parentStitchesPool.length;
 
-    // Detect sharp geometric crease (>55 deg meridional normal turn from parent) -> automatic BLO anchor!
-    // Uses average per-point vertical normal turn (never cancels around circular cylinders like meanNormal)
     let anchor: StitchAnchor = 'both';
     if (parentLoops.length === 1 && !isSplitChild) {
       const pLoop = parentLoops[0];
@@ -1162,7 +679,6 @@ export function compileMeshGeodesicReeb(
 
     const sampledPts = resampleLoopUniform(isoLoop.points, actualCount, alignRef);
 
-    // Map each generated stitch to its parent(s) from parentStitchesPool
     const expandedKinds: StitchKind[] = [];
     const expandedParents: number[][] = [];
     if (isSeedRound) {
@@ -1192,7 +708,6 @@ export function compileMeshGeodesicReeb(
       }
     }
 
-    // Measure local 3D spacing to parents to detect curved sections needing adaptive heightOp (slst/sc/hdc/dc)
     const parentPosById = new Map<number, [number, number, number]>();
     for (const ps of parentStitchesPool) parentPosById.set(ps.id, ps.position);
 
@@ -1258,7 +773,8 @@ export function compileMeshGeodesicReeb(
         tangent: [txRaw / tLen, tyRaw / tLen, tzRaw / tLen],
         parentIds: expandedParents[i] ?? [],
         childIds: [],
-        color: overrideColor ?? branchColor,
+        color: overrideColor ?? baseYarnColor,
+        branchDisplayColor: branchColor,
         hasColorOverride: Boolean(overrideColor),
       });
     }
@@ -1270,7 +786,6 @@ export function compileMeshGeodesicReeb(
           ? 'FLO'
           : 'both';
 
-    // Single-source-of-truth notation directly from final StitchNodes (reflects adaptive T/F/SL, anchors, joinMode & user edits!)
     const baseNotation = formatRoundFromStitches(
       operations,
       stitches,
@@ -1297,6 +812,19 @@ export function compileMeshGeodesicReeb(
       .filter(Boolean)
       .join(' ');
 
+    const roundColorCounts = new Map<string, number>();
+    for (const st of stitches) {
+      roundColorCounts.set(st.color, (roundColorCounts.get(st.color) ?? 0) + 1);
+    }
+    let roundYarnColor = baseYarnColor;
+    let bestRoundColorCnt = -1;
+    for (const [hex, cnt] of roundColorCounts.entries()) {
+      if (cnt > bestRoundColorCnt) {
+        bestRoundColorCnt = cnt;
+        roundYarnColor = hex;
+      }
+    }
+
     const roundObj: CrochetRound = {
       roundNumber: rIdx + 1,
       stitchCount: actualCount,
@@ -1304,7 +832,8 @@ export function compileMeshGeodesicReeb(
       yScene: isoLoop.centroid.y * heightCm * sceneScale,
       meanRadiusScene: meanRadiusCm * sceneScale,
       perimeterCm: Number(perimCm.toFixed(1)),
-      color: branchColor,
+      color: roundYarnColor,
+      branchDisplayColor: branchColor,
       branchId: isoLoop.branchId,
       branchLabel,
       anchor: roundAnchor,
@@ -1419,19 +948,18 @@ export function compileMeshGeodesicReeb(
   const openLoops = allLoops.filter((lp) => lp.childIds.length === 0).map((lp) => lp.id);
   const validation = validateCrochetGraph(allLoops, loopEdges, faces, openLoops);
 
-  // Branch summaries
   const branches: ReebBranchSummary[] = [];
-  for (let b = 0; b < branchCount; b++) {
-    const bRounds = rounds.filter((r) => r.branchId === b);
+  for (const gb of geoGraph.branches) {
+    const bRounds = rounds.filter((r) => r.branchId === gb.id);
     if (bRounds.length === 0) continue;
     branches.push({
-      id: b,
-      label: branchLabelMap.get(b) ?? `B${b}`,
+      id: gb.id,
+      label: branchLabelMap.get(gb.id) ?? `B${gb.id}`,
       roundCount: bRounds.length,
       stitchCount: bRounds.reduce((s, r) => s + r.stitchCount, 0),
-      parentBranchIds: Array.from(branchParents.get(b) ?? []),
-      childBranchIds: Array.from(branchChildren.get(b) ?? []),
-      color: branchColorMap.get(b) ?? baseYarnColor,
+      parentBranchIds: [...gb.parentBranchIds],
+      childBranchIds: [...gb.childBranchIds],
+      color: branchColorMap.get(gb.id) ?? baseYarnColor,
     });
   }
 
@@ -1464,8 +992,69 @@ export function compileMeshGeodesicReeb(
   const splitCount = events.filter((e) => e.kind === 'split').length;
   const mergeCount = events.filter((e) => e.kind === 'merge').length;
   const bloCount = events.filter((e) => e.kind === 'crease_blo').length;
+  const terminalBranchCount = branches.filter((b) => b.childBranchIds.length === 0).length;
+
+  // Topology stability safety-net diagnostics (retained to catch genuine anomalies on arbitrary external meshes)
+  const stabilityAnomalies: BranchStabilityAnomaly[] = [];
+  if (welded.estimatedMeshGenus >= 1 && mergeCount === 0) {
+    stabilityAnomalies.push({
+      code: 'genus_handle_lost',
+      detail: `网格包含孔洞/把手回路（估算亏格 g=${welded.estimatedMeshGenus}），但在当前方向下未检测到合流回路（分叉 ${splitCount} / 合流 ${mergeCount}）。`,
+    });
+  }
+  if (geodesicPeakCount >= 2 && terminalBranchCount < geodesicPeakCount) {
+    stabilityAnomalies.push({
+      code: 'terminal_peak_lost',
+      detail: `测地场检测到 ${geodesicPeakCount} 处独立封闭末端极值，但当前仅展开 ${terminalBranchCount} 条终端分支。`,
+    });
+  }
+  if (
+    splitCount >= 2 ||
+    mergeCount >= 2 ||
+    (welded.estimatedMeshGenus >= 1 &&
+      (splitCount > welded.estimatedMeshGenus || mergeCount > welded.estimatedMeshGenus))
+  ) {
+    stabilityAnomalies.push({
+      code: 'branch_fragmentation',
+      detail: `识别出 ${splitCount} 处分叉与 ${mergeCount} 处合流（共 ${branches.length} 条分支），曲面鞍点附近可能存在局部细分。`,
+    });
+  }
+  if (levelSamplingClamped) {
+    stabilityAnomalies.push({
+      code: 'sampling_clamped',
+      detail: `目标高度与细线行高对应总计约 ${Math.round(totalRawRounds)} 圈，已按 ${MAX_TOTAL_DISCRETIZED_ROUNDS} 圈上限等比缩放。`,
+    });
+  }
+
+  const maxGeodesicCm = Math.max(maxGeodesicNorm * heightCm, heightCm * 0.9);
+  const rawLevelCount = Math.round(maxGeodesicCm / gauge.rowHeightCm);
+
+  const branchStability: BranchStabilityDiagnostics = {
+    estimatedMeshGenus: welded.estimatedMeshGenus,
+    boundaryLoopCount: welded.boundaryLoopCount,
+    geodesicPeakCount,
+    terminalBranchCount,
+    rawLevelCount,
+    sampledLevelCount: rounds.length,
+    levelSamplingClamped,
+    droppedNarrowLoopCount: 0,
+    minDroppedPerimeterCm: null,
+    prunedBubbleLoopCount: geoGraph.prunedBubbleLoopCount,
+    prunedStubLoopCount: geoGraph.prunedStubLoopCount,
+    splitCount,
+    mergeCount,
+    branchCount: branches.length,
+    anomalies: stabilityAnomalies,
+  };
+
+  const narrowTips = branchRealizability
+    .filter((r) => r.status !== 'ok' && r.recommendation)
+    .map((r) => `工艺可行性：${r.recommendation}`);
+
   const diagnostics: string[] = [
-    `测地调和场 + Reeb Graph：识别 ${branches.length} 条分支（${splitCount} 处分叉 · ${mergeCount} 处合流 · ${bloCount} 处 BLO 折角）`,
+    `几何拓扑（${geoGraph.highResLevelCount} 层无关针距求解）+ 分支工艺规划：${branches.length} 条分支（${splitCount} 处分叉 · ${mergeCount} 处合流 · ${bloCount} 处 BLO 折角）`,
+    ...stabilityAnomalies.map((a) => `分支稳定性提示：${a.detail}`),
+    ...narrowTips,
   ];
 
   const csn: CSNContainer = {
@@ -1482,6 +1071,8 @@ export function compileMeshGeodesicReeb(
       stitchOverrides: { ...stitchOverrides },
       anchorOverrides: { ...anchorOverrides },
       diagnostics,
+      branchStability,
+      branchRealizability,
     },
     block2_structures: {
       loops: allLoops,
@@ -1515,6 +1106,12 @@ export function compileMeshGeodesicReeb(
     csn,
   };
 
+  const program = compileCrochetProgram(result);
+  const replayVerification = replayAndVerifyCrochetProgram(program, result);
+  result.program = program;
+  result.replayVerification = replayVerification;
+  result.csn.program = program;
+  result.csn.replayVerification = replayVerification;
   result.craftAudit = auditCrochetCraft(result);
   return result;
 }

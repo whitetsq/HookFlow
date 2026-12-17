@@ -24,7 +24,10 @@ export type CraftIssueCode =
   | 'long_float'
   | 'narrow_tube'
   | 'missing_blo_crease'
-  | 'stripe_jog';
+  | 'stripe_jog'
+  | 'branch_stability'
+  | 'branch_realizability'
+  | 'program_replay_error';
 
 export interface CraftAuditIssue {
   id: string;
@@ -138,7 +141,56 @@ export interface ReebBranchSummary {
   stitchCount: number;
   parentBranchIds: number[];
   childBranchIds: number[];
+  /** Topology visualization tint for branch inspection modes */
   color: string;
+}
+
+export type BranchStabilityAnomalyCode =
+  | 'genus_handle_lost'
+  | 'terminal_peak_lost'
+  | 'narrow_feature_dropped'
+  | 'branch_fragmentation'
+  | 'sampling_clamped';
+
+export interface BranchStabilityAnomaly {
+  code: BranchStabilityAnomalyCode;
+  detail: string;
+}
+
+export interface BranchStabilityDiagnostics {
+  estimatedMeshGenus: number;
+  boundaryLoopCount: number;
+  geodesicPeakCount: number;
+  terminalBranchCount: number;
+  rawLevelCount: number;
+  sampledLevelCount: number;
+  levelSamplingClamped: boolean;
+  droppedNarrowLoopCount: number;
+  minDroppedPerimeterCm: number | null;
+  prunedBubbleLoopCount: number;
+  prunedStubLoopCount: number;
+  splitCount: number;
+  mergeCount: number;
+  branchCount: number;
+  anomalies: BranchStabilityAnomaly[];
+}
+
+export type BranchRealizabilityStatus = 'ok' | 'tight' | 'very_narrow';
+
+export interface BranchRealizabilitySummary {
+  branchId: number;
+  branchLabel: string;
+  physicalLengthCm: number;
+  minPerimeterCm: number;
+  meanPerimeterCm: number;
+  estimatedMinStitches: number;
+  estimatedMeanStitches: number;
+  estimatedRawRounds: number;
+  plannedRounds: number;
+  isHandleCycle: boolean;
+  isTerminal: boolean;
+  status: BranchRealizabilityStatus;
+  recommendation?: string;
 }
 
 export interface BranchAttachmentInterval {
@@ -210,7 +262,10 @@ export interface StitchNode {
   parentIds: number[];
   /** Child stitch id(s) in next round (Wale outgoing edges) */
   childIds: number[];
+  /** Real yarn color used for rendering, colorSummary, Markdown, SVG, and craft audit */
   color: string;
+  /** Optional topology visualization tint for branch/debug views only */
+  branchDisplayColor?: string;
   /** True if color came from Block 1 carrier_overrides */
   hasColorOverride?: boolean;
 }
@@ -241,6 +296,95 @@ export interface CSNValidationReport {
   eulerNote: string;
 }
 
+export interface ProgramStitchSpec {
+  heightOp: StitchHeightOp;
+  anchor: StitchAnchor;
+  color: string;
+  isColorOverride: boolean;
+}
+
+export type CrochetProgramInstruction =
+  | {
+      op: 'magic_ring';
+      count: number;
+      stitches: ProgramStitchSpec[];
+    }
+  | {
+      op: 'open_chain_ring';
+      count: number;
+      stitches: ProgramStitchSpec[];
+    }
+  | {
+      op: 'turning_chain';
+      chains: 1 | 2 | 3;
+      joinSlipStitch: boolean;
+    }
+  | {
+      op: 'split_branch';
+      parentRoundNumber: number;
+      parentBranchId: number;
+      parentStitchIndices: number[];
+      childBranchId: number;
+      childBranchLabel: string;
+      bridgeChains: number;
+    }
+  | {
+      op: 'merge_branches';
+      parentRoundNumbers: number[];
+      parentBranchIds: number[];
+      targetBranchId: number;
+      targetBranchLabel: string;
+      bridgeChains: number;
+    }
+  | {
+      op: 'work_stitch';
+      stitch: ProgramStitchSpec;
+      consumes: 1;
+      produces: 1;
+    }
+  | {
+      op: 'work_inc';
+      arms: [ProgramStitchSpec, ProgramStitchSpec];
+      consumes: 1;
+      produces: 2;
+    }
+  | {
+      op: 'work_dec';
+      stitch: ProgramStitchSpec;
+      consumes: 2;
+      produces: 1;
+    };
+
+export interface CrochetRoundProgram {
+  roundNumber: number;
+  branchId: number;
+  branchLabel: string;
+  joinMode: RoundJoinMode;
+  foundationMode?: FoundationMode;
+  expectedParentStitches: number;
+  consumedParentStitches: number;
+  producedStitches: number;
+  instructions: CrochetProgramInstruction[];
+}
+
+export interface CrochetProgram {
+  schemaVersion: 'HookFlow-Program-v1';
+  rounds: CrochetRoundProgram[];
+}
+
+export interface CrochetReplayReport {
+  valid: boolean;
+  errors: string[];
+  roundsReplayed: number;
+  totalStitchesProduced: number;
+  totalParentConsumed: number;
+  splitChecksPassed: number;
+  mergeChecksPassed: number;
+  openEndBranches: number;
+  openEndStitches: number;
+  notationConsistencyPassed: boolean;
+}
+
 /**
  * CSN v1/v2 (Crochet Structure Notation):
  * Three-block intermediate representation inspired by KSN v1, extended with Reeb Graph branches & anchors.
@@ -259,6 +403,8 @@ export interface CSNContainer {
     stitchOverrides: Record<number, StitchHeightOp>;
     anchorOverrides?: Record<number, StitchAnchor>;
     diagnostics: string[];
+    branchStability?: BranchStabilityDiagnostics;
+    branchRealizability?: BranchRealizabilitySummary[];
   };
   block2_structures: {
     loops: StitchNode[];
@@ -269,6 +415,10 @@ export interface CSNContainer {
     branches?: ReebBranchSummary[];
     events?: TopologyEvent[];
   };
+  /** Explicit atomic hand-crochet instruction program (M3.1) */
+  program?: CrochetProgram;
+  /** Independent virtual-crocheter replay verification report (M3.1) */
+  replayVerification?: CrochetReplayReport;
   validation: CSNValidationReport;
 }
 
@@ -279,7 +429,10 @@ export interface CrochetRound {
   yScene: number;
   meanRadiusScene: number;
   perimeterCm: number;
+  /** Real yarn color of this round (never topology auxiliary tint) */
   color: string;
+  /** Optional topology visualization tint for branch/debug views only */
+  branchDisplayColor?: string;
   /** Optional Reeb Graph branch metadata for multi-branch meshes */
   branchId?: number;
   branchLabel?: string;
@@ -337,6 +490,10 @@ export interface CrochetPatternResult {
   referenceMeshPositions?: Float32Array;
   /** Unified CSN Loop DAG + Stitch Mesh + Reeb Graph container */
   csn: CSNContainer;
+  /** Explicit atomic hand-crochet instruction program (M3.1) */
+  program?: CrochetProgram;
+  /** Independent virtual-crocheter replay verification report (M3.1) */
+  replayVerification?: CrochetReplayReport;
   /** L4 craft-level crochetability audit report */
   craftAudit?: CraftAuditReport;
 }

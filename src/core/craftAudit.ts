@@ -244,24 +244,18 @@ export function auditCrochetCraft(pattern: CrochetPatternResult): CraftAuditRepo
   }
 
   // 5. Horizontal stripe jog suggestion when using continuous spiral on multi-color models
-  // Derive each round's actual resolved yarn color from final stitches; for geodesic_reeb models,
-  // branch palette colors are topology visualization tints, NOT real yarn color changes unless overridden.
+  // All stitches now store true yarn color (topology branch tints live in branchDisplayColor).
   const joinMode = pattern.csn.block1_metadata.roundJoinMode ?? 'spiral';
-  const isGeodesicReeb = pattern.csn.block1_metadata.constructionMode === 'geodesic_reeb';
   const resolveRoundYarnBand = (rd: CrochetRound): string => {
     if (rd.stitches.length === 0) {
-      return isGeodesicReeb ? '__base_yarn__' : rd.color.toLowerCase();
+      return rd.color.toLowerCase();
     }
     const counts = new Map<string, number>();
     for (const st of rd.stitches) {
-      const token = isGeodesicReeb
-        ? st.hasColorOverride
-          ? st.color.toLowerCase()
-          : '__base_yarn__'
-        : st.color.toLowerCase();
+      const token = st.color.toLowerCase();
       counts.set(token, (counts.get(token) ?? 0) + 1);
     }
-    let bestToken = isGeodesicReeb ? '__base_yarn__' : rd.color.toLowerCase();
+    let bestToken = rd.color.toLowerCase();
     let bestCnt = -1;
     for (const [token, cnt] of counts.entries()) {
       if (cnt > bestCnt) {
@@ -298,16 +292,96 @@ export function auditCrochetCraft(pattern: CrochetPatternResult): CraftAuditRepo
     });
   }
 
+  // 6. Geodesic Reeb branch stability diagnostics (pure geometry/gauge sensitivity, no hardcoded model rules)
+  const stability = pattern.csn.block1_metadata.branchStability;
+  if (stability && stability.anomalies.length > 0) {
+    const hasSevere = stability.anomalies.some(
+      (a) =>
+        a.code === 'genus_handle_lost' ||
+        a.code === 'terminal_peak_lost' ||
+        a.code === 'branch_fragmentation',
+    );
+    const title = stability.anomalies.some((a) => a.code === 'genus_handle_lost')
+      ? '当前针距下把手/孔洞分支未展开'
+      : stability.anomalies.some((a) => a.code === 'terminal_peak_lost')
+        ? '当前针距下部分末端分支（如双耳/尖端）未展开'
+        : stability.anomalies.some((a) => a.code === 'branch_fragmentation')
+          ? '当前针距下分支拓扑存在较多细分'
+          : '部分细小结构受当前针距/层数限制';
+    issues.push({
+      id: 'branch-stability',
+      code: 'branch_stability',
+      severity: hasSevere ? 'warning' : 'info',
+      title,
+      detail: stability.anomalies.map((a) => a.detail).join(' '),
+      roundNumbers: [],
+    });
+  }
+
+  // 7. Stage-2 branch craft realizability check (physical cm perimeter & row budget per geometric branch)
+  const realizability = pattern.csn.block1_metadata.branchRealizability;
+  if (realizability && realizability.length > 1) {
+    const veryNarrow = realizability.filter((b) => b.status === 'very_narrow');
+    const tight = realizability.filter((b) => b.status === 'tight');
+    if (veryNarrow.length > 0) {
+      const affectedRounds = rounds
+        .filter((r) => veryNarrow.some((b) => b.branchId === r.branchId))
+        .map((r) => r.roundNumber);
+      issues.push({
+        id: 'branch-realizability-narrow',
+        code: 'branch_realizability',
+        severity: 'warning',
+        title: `${veryNarrow.map((b) => b.branchLabel).join('、')} 在当前针距下偏细/偏短`,
+        detail: veryNarrow
+          .map((b) => b.recommendation)
+          .filter(Boolean)
+          .join(' '),
+        roundNumbers: affectedRounds,
+      });
+    } else if (tight.length > 0) {
+      const affectedRounds = rounds
+        .filter((r) => tight.some((b) => b.branchId === r.branchId))
+        .map((r) => r.roundNumber);
+      issues.push({
+        id: 'branch-realizability-tight',
+        code: 'branch_realizability',
+        severity: 'info',
+        title: `${tight.map((b) => b.branchLabel).join('、')} 针数偏紧凑，实钩需注意张力`,
+        detail: tight
+          .map((b) => b.recommendation)
+          .filter(Boolean)
+          .join(' '),
+        roundNumbers: affectedRounds,
+      });
+    }
+  }
+
+  // 8. Independent virtual-crocheter replay verification check (M3.1)
+  const replay = pattern.replayVerification ?? pattern.csn.replayVerification;
+  if (replay && !replay.valid) {
+    issues.push({
+      id: 'program-replay-error',
+      code: 'program_replay_error',
+      severity: 'warning',
+      title: `独立钩织回放校验发现 ${replay.errors.length} 处异常`,
+      detail: replay.errors.slice(0, 3).join('；'),
+      roundNumbers: [],
+    });
+  }
+
   const warningCount = issues.filter((i) => i.severity === 'warning').length;
   const infoCount = issues.filter((i) => i.severity === 'info').length;
   const score = Math.max(40, 100 - warningCount * 16 - infoCount * 4);
   const passed = warningCount === 0;
+  const replayTag = replay?.valid ? '独立回放通过' : '工艺自检通过';
   const summary =
     issues.length === 0
-      ? '工艺自检通过 · 无明显起皱或结构风险'
+      ? `${replayTag} · 无明显起皱或结构风险`
       : warningCount > 0
-        ? `发现 ${warningCount} 项工艺提醒 · ${infoCount} 项优化建议`
-        : `结构可钩 · ${infoCount} 项工艺优化建议`;
+        ? infoCount > 0
+          ? `发现 ${warningCount} 项工艺提醒 · ${infoCount} 项优化建议`
+          : `发现 ${warningCount} 项工艺提醒`
+        : `${replay?.valid ? '独立回放通过' : '结构可钩'} · ${infoCount} 项工艺优化建议`;
 
   return {
     score,

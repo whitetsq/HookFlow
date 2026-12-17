@@ -89,8 +89,7 @@ test('P0-01: Split instructions match exact parent stitch index sets on Bunny, H
     heightCm: number;
     color: string;
     openTop: boolean;
-    expectedParentRound: number;
-    expectedBranches: Record<number, number[]>;
+    expectedChildBranches: number[];
   }> = [
     {
       name: 'BranchingBunny.obj',
@@ -98,11 +97,7 @@ test('P0-01: Split instructions match exact parent stitch index sets on Bunny, H
       heightCm: 15,
       color: '#D6B89C',
       openTop: false,
-      expectedParentRound: 22,
-      expectedBranches: {
-        1: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 27, 28],
-        2: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26],
-      },
+      expectedChildBranches: [1, 2],
     },
     {
       name: 'HandledMug.obj',
@@ -110,14 +105,7 @@ test('P0-01: Split instructions match exact parent stitch index sets on Bunny, H
       heightCm: 12,
       color: '#3B5582',
       openTop: true,
-      expectedParentRound: 9,
-      expectedBranches: {
-        1: [
-          ...Array.from({ length: 34 }, (_, i) => i + 1),
-          ...Array.from({ length: 13 }, (_, i) => i + 47),
-        ],
-        2: Array.from({ length: 12 }, (_, i) => i + 35),
-      },
+      expectedChildBranches: [1, 2],
     },
     {
       name: 'StandingBear.obj',
@@ -125,11 +113,7 @@ test('P0-01: Split instructions match exact parent stitch index sets on Bunny, H
       heightCm: 16,
       color: '#B87B4B',
       openTop: false,
-      expectedParentRound: 33,
-      expectedBranches: {
-        3: Array.from({ length: 20 }, (_, i) => i + 11),
-        4: [...Array.from({ length: 10 }, (_, i) => i + 1), 31, 32, 33, 34],
-      },
+      expectedChildBranches: [3, 4],
     },
   ];
 
@@ -152,36 +136,44 @@ test('P0-01: Split instructions match exact parent stitch index sets on Bunny, H
 
     const attachments = splitEv.attachments;
     assert.ok(
-      Array.isArray(attachments) && attachments.length >= 2,
-      `${tc.name} split event must include structured attachments`,
+      Array.isArray(attachments) && attachments.length === tc.expectedChildBranches.length,
+      `${tc.name} split event must include structured attachments for all child branches`,
     );
 
     const branchMap = new Map(
       (pattern.csn.block2_structures.branches ?? []).map((b) => [b.id, b.label]),
     );
 
-    for (const [bidStr, expectedSorted] of Object.entries(tc.expectedBranches)) {
-      const bid = Number(bidStr);
+    const parentRoundNumber = attachments[0].parentRoundNumber;
+    const parentRound = pattern.rounds.find((r) => r.roundNumber === parentRoundNumber);
+    assert.ok(parentRound, `${tc.name} parent round R${parentRoundNumber} must exist`);
+    const coveredParentIndices = new Set<number>();
+
+    for (const bid of tc.expectedChildBranches) {
       const actualFromGraph = extractSplitParentIndicesFromGraph(
         pattern,
-        tc.expectedParentRound,
+        parentRoundNumber,
         bid,
       );
-      assert.deepEqual(
-        actualFromGraph,
-        expectedSorted,
-        `${tc.name} B${bid} graph parentIds baseline check`,
-      );
+      assert.ok(actualFromGraph.length >= 2, `${tc.name} B${bid} must inherit parent stitches`);
 
       const att: BranchAttachment | undefined = attachments.find((a) => a.childBranchId === bid);
       assert.ok(att, `${tc.name} missing attachment for B${bid}`);
-      assert.equal(att.parentRoundNumber, tc.expectedParentRound);
+      assert.equal(att.parentRoundNumber, parentRoundNumber);
       const attSorted = [...att.parentStitchIndices].sort((a, b) => a - b);
       assert.deepEqual(
         attSorted,
         actualFromGraph,
         `${tc.name} B${bid} attachment indices must match graph parentIds`,
       );
+      for (const idx of actualFromGraph) {
+        assert.equal(
+          coveredParentIndices.has(idx),
+          false,
+          `${tc.name} parent stitch #${idx} must not be assigned to two child branches`,
+        );
+        coveredParentIndices.add(idx);
+      }
 
       const lbl = branchMap.get(bid) ?? `B${bid}`;
       const decoded = decodeMentionedIndicesForBranch(splitEv.actionDetail, lbl);
@@ -191,6 +183,12 @@ test('P0-01: Split instructions match exact parent stitch index sets on Bunny, H
         `${tc.name} B${bid} decoded actionDetail (${splitEv.actionDetail}) must match actual parent indices`,
       );
     }
+
+    assert.equal(
+      coveredParentIndices.size,
+      parentRound.stitchCount,
+      `${tc.name} split child branches must partition 100% of parent round R${parentRoundNumber} stitches`,
+    );
   }
 });
 

@@ -45,13 +45,10 @@ export const AUTOSAVE_STORAGE_KEY = 'hookflow_autosave_project_v1';
 const VALID_HEIGHT_OPS = new Set<StitchHeightOp>(['slst', 'sc', 'hdc', 'dc']);
 const VALID_ANCHORS = new Set<StitchAnchor>(['both', 'BLO', 'FLO']);
 
-function roundCoord(v: number): number {
-  return Math.round(v * 1e5) / 1e5;
-}
-
 /**
- * Serialize a parsed mesh summary into a compact, self-contained ProjectGeometrySource
- * that can be embedded directly inside a .hookflow file and restored in a fresh browser.
+ * Serialize a parsed mesh summary into a self-contained ProjectGeometrySource
+ * preserving full IEEE-754 floating-point vertex precision so restored projects
+ * reproduce identical stitch heights, operations, and topology.
  */
 export function buildMeshGeometrySource(parsed: ParsedMeshSummary): ProjectGeometrySource | null {
   if (
@@ -62,7 +59,7 @@ export function buildMeshGeometrySource(parsed: ParsedMeshSummary): ProjectGeome
   ) {
     const vertices: number[] = [];
     for (const v of parsed.normalizedVertices) {
-      vertices.push(roundCoord(v.x), roundCoord(v.y), roundCoord(v.z));
+      vertices.push(v.x, v.y, v.z);
     }
     const triangles: number[] = [];
     for (const [a, b, c] of parsed.triangles) {
@@ -87,7 +84,7 @@ export function buildMeshGeometrySource(parsed: ParsedMeshSummary): ProjectGeome
       const baseV = t * 3;
       for (let k = 0; k < 3; k++) {
         const idx = t * 9 + k * 3;
-        vertices.push(roundCoord(pos[idx]), roundCoord(pos[idx + 1]), roundCoord(pos[idx + 2]));
+        vertices.push(pos[idx], pos[idx + 1], pos[idx + 2]);
       }
       triangles.push(baseV, baseV + 1, baseV + 2);
     }

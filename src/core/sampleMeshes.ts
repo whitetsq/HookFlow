@@ -79,12 +79,14 @@ function sdTorusArcXY(
   cy: number,
   majorR: number,
   minorR: number,
+  backLimitX = cx - 0.14,
 ): number {
-  // Half-torus handle protruding toward +X in XY plane
+  // Half-torus handle protruding toward +X in XY plane, capped cleanly inside the cup wall at backLimitX
   const dx = Math.max(0, x - cx);
+  const backExcess = Math.max(0, backLimitX - x);
   const dy = y - cy;
   const qx = Math.hypot(dx, dy) - majorR;
-  return Math.hypot(qx, z) - minorR;
+  return Math.hypot(qx, z, backExcess) - minorR;
 }
 
 /**

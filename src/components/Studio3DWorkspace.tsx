@@ -682,11 +682,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                         }`}
                       />
                     )}
-                    <span>
-                      {issues.length === 0
-                        ? '工艺自检通过 · 无明显起皱/浮线风险'
-                        : `工艺自检 · ${issues.length} 项工艺提醒`}
-                    </span>
+                    <span>{audit?.summary ?? '工艺自检通过'}</span>
                   </span>
                   {issues.length > 0 && (
                     <span className="inline-flex items-center gap-0.5 text-[11px] opacity-80 shrink-0">
@@ -753,17 +749,36 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                       <span className="font-semibold text-[#2E4A8F]">
                         分叉结构 ({pattern.csn.block2_structures.branches.length})
                       </span>
-                      {pattern.csn.block2_structures.branches.map((br) => (
-                        <span key={br.id} className="inline-flex items-center gap-1 text-[#3F3F46]">
+                      {pattern.csn.block2_structures.branches.map((br) => {
+                        const real = pattern.csn.block1_metadata.branchRealizability?.find(
+                          (item) => item.branchId === br.id,
+                        );
+                        const titleText = real
+                          ? `${br.label}：平均周长 ${real.meanPerimeterCm}cm（约 ${real.estimatedMeanStitches} 针），长约 ${real.physicalLengthCm}cm`
+                          : `${br.label} ${br.roundCount} 圈`;
+                        return (
                           <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: br.color }}
-                          />
-                          <span>
-                            {br.label} {br.roundCount}圈
+                            key={br.id}
+                            title={titleText}
+                            className="inline-flex items-center gap-1 text-[#3F3F46]"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: br.color }}
+                            />
+                            <span>
+                              {br.label} {br.roundCount}圈
+                              {real?.status === 'very_narrow' ? (
+                                <span className="ml-0.5 text-[#B86B22] font-sans font-medium">
+                                  ·偏细
+                                </span>
+                              ) : real?.status === 'tight' ? (
+                                <span className="ml-0.5 text-[#71717A] font-sans">·偏紧</span>
+                              ) : null}
+                            </span>
                           </span>
-                        </span>
-                      ))}
+                        );
+                      })}
                     </div>
                     {splitMergeEvents.some((ev) => ev.actionDetail) && (
                       <button

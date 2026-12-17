@@ -832,7 +832,9 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
             } else if (st.kind === 'MR') {
               _color.set('#2E4A8F');
             } else {
-              _color.set(st.color);
+              _color.set(
+                st.hasColorOverride ? st.color : (st.branchDisplayColor ?? st.color),
+              );
               // Keep very pale/dark yarn nodes distinguishable on light studio background
               const hsl = { h: 0, s: 0, l: 0 };
               _color.getHSL(hsl);

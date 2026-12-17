@@ -1,4 +1,5 @@
 import { auditCrochetCraft } from './craftAudit';
+import { compileCrochetProgram, replayAndVerifyCrochetProgram } from './crochetProgram';
 import type {
   AccentPart,
   CSNContainer,
@@ -1372,6 +1373,12 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
     csn,
   };
 
+  const program = compileCrochetProgram(result);
+  const replayVerification = replayAndVerifyCrochetProgram(program, result);
+  result.program = program;
+  result.replayVerification = replayVerification;
+  result.csn.program = program;
+  result.csn.replayVerification = replayVerification;
   result.craftAudit = auditCrochetCraft(result);
   return result;
 }
@@ -1482,7 +1489,7 @@ export function exportPatternMarkdown(pattern: CrochetPatternResult, std: 'cn' |
     }
   }
 
-  let lastColor = '';
+  let lastColor = pattern.rounds[0]?.color ?? '';
   for (const rd of pattern.rounds) {
     const roundEvents = eventsByRound.get(rd.roundNumber);
     if (roundEvents) {

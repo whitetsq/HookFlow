@@ -270,13 +270,21 @@ export function analyzeMeshForCrochet(
   const centerX = (minX + maxX) * 0.5;
   const centerZ = (minZ + maxZ) * 0.5;
 
-  // Normalize so height along Y is 0..1 (preserving true aspect ratio)
+  // Normalize so height along Y is 0..1 (preserving true aspect ratio).
+  // If vertices are already normalized (e.g. restored from .hookflow geometrySource), preserve exact floats to avoid 1-ULP drift.
+  const alreadyNormalized =
+    Math.abs(minY) < 1e-12 &&
+    Math.abs(maxY - 1) < 1e-12 &&
+    Math.abs(centerX) < 1e-12 &&
+    Math.abs(centerZ) < 1e-12;
   const scale = 1 / sizeY;
-  const normVerts: Vec3[] = rawVertices.map((v) => ({
-    x: (v.x - centerX) * scale,
-    y: (v.y - minY) * scale,
-    z: (v.z - centerZ) * scale,
-  }));
+  const normVerts: Vec3[] = alreadyNormalized
+    ? rawVertices.map((v) => ({ x: v.x, y: v.y, z: v.z }))
+    : rawVertices.map((v) => ({
+        x: (v.x - centerX) * scale,
+        y: (v.y - minY) * scale,
+        z: (v.z - centerZ) * scale,
+      }));
 
   // Build flat Float32Array for Three.js ghost overlay (cap at 30k triangles for perf)
   const maxRenderTris = Math.min(rawTriangles.length, 30000);

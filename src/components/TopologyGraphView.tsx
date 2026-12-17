@@ -70,6 +70,7 @@ export const TopologyGraphView: React.FC<TopologyGraphViewProps> = ({
   const [showFaces, setShowFaces] = useState(true);
   const [showWale, setShowWale] = useState(true);
   const [showCourse, setShowCourse] = useState(true);
+  const [showBranchTint, setShowBranchTint] = useState(true);
   const [editScope, setEditScope] = useState<'single' | 'round'>('single');
   const [mirrorMode, setMirrorMode] = useState(false);
 
@@ -234,6 +235,18 @@ export const TopologyGraphView: React.FC<TopologyGraphViewProps> = ({
           >
             Course 线
           </button>
+          {(csn.block2_structures.branches?.length ?? 0) > 1 && (
+            <button
+              type="button"
+              onClick={() => setShowBranchTint((v) => !v)}
+              aria-pressed={showBranchTint}
+              className={`px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
+                showBranchTint ? 'bg-[#2E4A8F] text-white' : 'bg-[#F3F3EE] text-[#52525B]'
+              }`}
+            >
+              分支辅助色
+            </button>
+          )}
         </div>
         <span className="font-mono text-[#71717A] tabular-nums">
           视窗 R{winStartIdx + 1}–R{winEndIdx + 1}
@@ -415,7 +428,13 @@ export const TopologyGraphView: React.FC<TopologyGraphViewProps> = ({
                   cx={p.x}
                   cy={p.y}
                   r={r}
-                  fill={lp.color}
+                  fill={
+                    lp.hasColorOverride
+                      ? lp.color
+                      : showBranchTint && lp.branchDisplayColor
+                        ? lp.branchDisplayColor
+                        : lp.color
+                  }
                   stroke={
                     isSelected
                       ? '#18181B'
