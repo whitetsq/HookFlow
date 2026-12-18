@@ -262,6 +262,7 @@ export interface BenchmarkMeshDescriptor {
   heightCm: number;
   defaultColor: string;
   openTop: boolean;
+  defaultUseHeatAutoSeed?: boolean;
   buildObj: () => string;
 }
 
@@ -332,6 +333,56 @@ export function buildStandingBearObj(): string {
   );
 }
 
+/**
+ * Curved C-Shaped Plush Croissant / Crescent (.OBJ):
+ * Horizontal U/C-curved organic body whose belly sits at yMin while both tapered tips curl upward.
+ * Demonstrates AmiGo Heat-Method Seed Optimization: naive Y-axis slicing splits through the belly
+ * into 2 awkward sideways halves, whereas Heat-Method Auto-Seed discovers the curled tip and
+ * slices zero-split circular concentric rounds cleanly from tip to tip along the curved spine.
+ */
+export function buildCurvedCroissantObj(): string {
+  const spinePts: Array<[number, number, number, number]> = [];
+  const samples = 22;
+  for (let i = 0; i <= samples; i++) {
+    const u = i / samples; // 0..1
+    const theta = (0.12 + u * 0.76) * Math.PI; // ~21.6deg .. 158.4deg
+    const x = Math.cos(theta) * 0.56;
+    const y = 0.62 - Math.sin(theta) * 0.38;
+    const z = Math.sin((u - 0.5) * Math.PI) * 0.04;
+    // Smooth tapered croissant profile: plump middle (r=0.175), rounded tips (r=0.068)
+    const taper = Math.sin(u * Math.PI);
+    const r = 0.068 + 0.112 * Math.pow(Math.max(0, taper), 0.75);
+    spinePts.push([x, y, z, r]);
+  }
+
+  const sdf: SdfFn = (x, y, z) => {
+    let best = Infinity;
+    for (let i = 0; i < spinePts.length - 1; i++) {
+      const [ax, ay, az, ar] = spinePts[i];
+      const [bx, by, bz, br] = spinePts[i + 1];
+      const pax = x - ax;
+      const pay = y - ay;
+      const paz = z - az;
+      const bax = bx - ax;
+      const bay = by - ay;
+      const baz = bz - az;
+      const denom = bax * bax + bay * bay + baz * baz || 1e-6;
+      const h = Math.max(0, Math.min(1, (pax * bax + pay * bay + paz * baz) / denom));
+      const r = ar + (br - ar) * h;
+      const d = Math.hypot(pax - bax * h, pay - bay * h, paz - baz * h) - r;
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  return extractSurfaceNetsObj(
+    sdf,
+    { min: [-0.72, 0.0, -0.32], max: [0.72, 0.74, 0.32] },
+    [32, 22, 18],
+    'CurvedCroissant.obj',
+  );
+}
+
 export const BENCHMARK_MESHES: BenchmarkMeshDescriptor[] = [
   {
     id: 'branching-bunny',
@@ -362,5 +413,16 @@ export const BENCHMARK_MESHES: BenchmarkMeshDescriptor[] = [
     defaultColor: '#B87B4B',
     openTop: false,
     buildObj: buildStandingBearObj,
+  },
+  {
+    id: 'curved-croissant',
+    name: '弯月牛角包',
+    filename: 'CurvedCroissant.obj',
+    badge: '测地自动寻优',
+    heightCm: 11,
+    defaultColor: '#C88D4B',
+    openTop: false,
+    defaultUseHeatAutoSeed: true,
+    buildObj: buildCurvedCroissantObj,
   },
 ];

@@ -10,6 +10,8 @@ export interface ResearchPaper {
   outputType: string;
   coreIdea: string;
   takeawayForUs: string;
+  /** Accurate traceability of what HookFlow re-implements vs defers */
+  implementationStatus?: string;
   url?: string;
   highlighted?: boolean;
 }
@@ -26,9 +28,10 @@ export const RESEARCH_PAPERS: ResearchPaper[] = [
     inputType: '传感器钩针手部动作 + 实时微调',
     outputType: '可编辑图解流 / 传统文字与符号图解',
     coreIdea:
-      '解决手工钩织「边钩边数针、记录打断心流」的痛点：通过内置惯性传感器的钩针后台追踪针法，将即兴创作自动转译成可回溯、可合并变体的数字图解流。',
+      '解决手工钩织「边钩边数针、记录打断心流」的痛点：通过内置运动传感器的钩针追踪手部动作并自动记录过程，支持流式编辑、变体组合与分享。',
     takeawayForUs:
-      '启发了本工具的「逐圈进度流 + 实时可交互符号图」：图解不应是死板 PDF，而应是随时能停在任意一圈、修改局部加减针并立刻看到成品形态的活文档。',
+      '启发了本工坊的「逐针/逐组/逐圈跟钩模式 + 移动端单屏专注视图 + 节点强门控 + M4.1 键盘单键/Enter 节点确认与 Web Speech 语音播报」；硬件 IMU 自动计针暂未引入。',
+    implementationStatus: '已落地手动跟钩、专注视图、进度版本绑定与 M4.1 无手键盘/语音播报；IMU 动作捕捉暂缓。',
     url: 'https://make.kaist.ac.kr/project/2025-stitchflow',
     highlighted: true,
   },
@@ -41,17 +44,19 @@ export const RESEARCH_PAPERS: ResearchPaper[] = [
     institution: 'Technion',
     direction: '3D 网格转钩针',
     inputType: '封闭 3D 三角网格 + 起针种子点',
-    outputType: 'Crochet Graph + 一体/边钩边连（Join-as-you-go）图解',
+    outputType: 'Crochet Graph + 玩偶钩针图解',
     coreIdea:
-      '最直接面向玩偶钩针（Amigurumi）的算法论文：从种子点计算表面测地线等值线，沿弧长逐圈生成短针/加针/减针图；面对分叉造型自动分片并规划「边钩边连」以消灭手工缝合。',
+      '面向玩偶钩针（Amigurumi）的计算设计论文：将三角网格离散为由短针、加针与减针构成的 Crochet Graph，在满足物理针距与曲率约束的前提下逼近三维造型。',
     takeawayForUs:
-      '本工坊的 3D 弧长等距切片（ds = √(dr²+dy²)）、曲率约束（每圈针数变化 ≤ 2× / ≥ 0.5×）与 Crochet Graph 父子针连接拓扑正是沿着 AmiGo 路线工程化落地。',
+      'M4.1 已完整实现基于离散外微分的余切拉普拉斯热传导测地线求解器（heatGeodesicSolver.ts：Jacobi-PCG 稀疏求解 + 归一化梯度散度泊松重建）与多候选起针种子点自动寻优（评估底/顶/PCA 主轴/双趟测地直径端点的曲率、分叉与圆度能量），可在弯月等非竖直弯曲网格上自动发现无分叉连续圈钩路径。',
+    implementationStatus: 'M4.1 已落地余切热传导测地场与多候选起针点寻优；与原论文实物的毫米级对照基准留待 M5.0。',
+    url: 'https://github.com/karinsifri/AmiGo',
     highlighted: true,
   },
   {
     id: 'stitch-meshes-crochet',
     name: 'Representing Crochet with Stitch Meshes',
-    venue: 'ACM SCF / SIGGRAPH Community',
+    venue: 'ACM SCF',
     year: 2020,
     authors: 'Runbo (Michelle) Guo, Jenny Lin, Vidya Narayanan, James McCann',
     institution: 'CMU Textiles Lab',
@@ -59,9 +64,11 @@ export const RESEARCH_PAPERS: ResearchPaper[] = [
     inputType: '3D 曲面 / 标准钩针针法瓦片库',
     outputType: '带纱线穿插拓扑的 Stitch Mesh 三维模型',
     coreIdea:
-      '将 AutoKnit 团队的 Stitch Mesh 思想拓展到钩针：钩针与棒针本质区别在于始终只挂「一根活线圈」，可以在空间中任意方向延伸，因而用标准化几何瓦片边连接即可表达短针、中长针、长针与加减针。',
+      '将 Stitch Mesh 范式拓展到钩针：每个针法作为带输入/输出边界的几何单元，通过局部面片（四边、五边、三角）与边界拼接表达针目连接关系与纱线穿插结构。',
     takeawayForUs:
-      '为「钩针 3D 纱线级渲染」提供几何基础：每个针目都是带局部切向量与法向量的独立线圈瓦片，可直接映射到 InstancedMesh 做高性能 3D 预览。',
+      '本工坊已建立包含单孔多针贝壳扇形（1→k）、多并一聚合（k→1）与锁针链桥在内的 Stitch-Mesh 多边形面片，支持 3D 拓扑视图与 Wavefront Stitch-Mesh OBJ 导出；微观单股纱线穿插摩擦接触留待 M5.0。',
+    implementationStatus: '已实现 Stitch-Mesh 面片、扩展针法拓扑与 OBJ 导出；微观纱线穿插接触留待 M5.0。',
+    url: 'https://textiles.cs.cmu.edu/publications/2020-crochet-meshes/',
   },
   {
     id: 'autoknit',
@@ -72,17 +79,19 @@ export const RESEARCH_PAPERS: ResearchPaper[] = [
     institution: 'CMU Textiles Lab',
     direction: '横机棒针参考',
     inputType: '任意 3D 网格 + 编织时间函数',
-    outputType: 'V-Bed 电脑横机针床调度指令（Knitout）',
+    outputType: 'Stitch Graph 追踪路径与 V-Bed 横机指令（Knitout）',
     coreIdea:
-      '计算编织里程碑：在网格上定义测地线时间场 → 提取等值线 → 构图离散化为针目 → 求解工业横机前后针床移圈规划。算法 70% 的复杂度都在解决工业横机「不能翻面、移圈受限」的硬件约束。',
+      '将三维网格编织拆分为「时间场求解 → 等值线离散化 → 拓扑路径追踪（Tracing） → 执行调度」四阶段；其中横机移圈调度面向工业双针床硬件，而前三个阶段对任意立体编织都具通用性。',
     takeawayForUs:
-      '手工钩针天然绕开了横机针床约束！我们保留 AutoKnit 前半段优雅的「时间场 + 等值线切片 + 均匀加减针分布」，彻底舍弃繁琐的移圈调度器，让算法轻量 10 倍。',
+      '我们舍弃了与手工钩针无关的工业横机双针床移圈调度，并完整复现重写了「测地时间场 + Reeb 分支解耦 + M3.4 连续纱线追踪与分支执行规划器（executionPlanner.ts）」，彻底消除多分支交替钩织。',
+    implementationStatus: '已完整实现时间场切片、拓扑解耦与 M3.4 连续路径执行调度；不引入机器针床后端。',
+    url: 'https://github.com/textiles-lab/autoknit',
     highlighted: true,
   },
   {
     id: 'crochetparade',
     name: 'CrochetPARADE & STL Remesher',
-    venue: 'Open Source Craft Compiler',
+    venue: 'Open Source Craft Compiler (GPL-3.0)',
     year: 2024,
     authors: 'Svetlin Tassev',
     institution: 'Independent Research',
@@ -90,39 +99,44 @@ export const RESEARCH_PAPERS: ResearchPaper[] = [
     inputType: 'DSL 钩针语法 或 3D STL 网格',
     outputType: '弹簧质点物理松弛 3D 形态 + 逐圈图解',
     coreIdea:
-      '把钩针图解当成编程语言来编译、调试和做 3D 物理松弛（弹簧质点力平衡）：哪怕你手写错了加减针导致织物卷边或起荷叶边，3D 物理仿真会直接暴露变形！附带的 Remesher 可把 STL 网格直接编译成圈钩图解。',
+      '将钩针图解视为显式编程语言，支持自定义针法、复杂入针锚点（锁针空间、内外钩针柱、多针组合）以及基于弹簧质点系统的 3D 形态松弛验证。',
     takeawayForUs:
-      '验证了「双向工作流」的价值：不仅能 3D→图解，未来还可以做「曲率预警 + 物理松弛检查」，帮用户提前发现加针过猛导致的波浪起皱。',
+      '遵循洁净室原则以 TypeScript 自主重写：M4.0–M4.1 已落地双向图解 DSL 编译器（crochetDslCompiler.ts，支持中/美双语、贝壳扇形、锁针链桥 ch、跳针 sk、长长针 E/tr、BLO/FLO、内外钩针柱 FP/BP 凹凸罗纹以及 @r-2 跨圈深钩锚点）与无目标自由 XPBD 物理引擎（2-hop 抗弯刚度 + 空间哈希防穿模 + 闭口充棉自膨 + FP/BP 径向起伏推力）。',
+    implementationStatus: 'M4.1 已实现双向 DSL、内外钩针柱 FP/BP、跨圈深钩 @r-N 与无目标 XPBD；用户自定义宏针法留待后续。',
+    url: 'https://github.com/stassev/CrochetPARADE',
   },
   {
     id: 'knitty',
     name: 'Knitty: 3D Modeling of Knitted Animals',
-    venue: 'ACM SIGGRAPH',
+    venue: 'EUROGRAPHICS (Short Papers)',
     year: 2008,
     authors: 'Yuki Igarashi, Takeo Igarashi, Hiromasa Suzuki',
     institution: 'University of Tokyo',
     direction: '3D 网格转钩针',
-    inputType: '2D 手绘轮廓草图（Teddy 充气生成 3D）',
-    outputType: '玩偶手工编织图解与交互助手',
+    inputType: '2D 手绘轮廓草图（充气生成 3D）',
+    outputType: '玩偶手工编织图解与交互制作助手',
     coreIdea:
-      '最早探索「给普通人用的 2D 草图 → 3D 玩偶 → 手工图解」闭环，证明了把复杂 CAD 建模换成轮廓绘制或参考图解析，才能真正让手工爱好者用起来。',
+      '早期探索「面向普通用户的 2D 草图 → 3D 玩偶 → 手工编织图解」闭环，验证了以低门槛轮廓编辑替代专业 CAD 建模的可行性。',
     takeawayForUs:
-      '直接对应本工坊的「图片转 3D 参数化轮廓 + 一键像素提花」双路径：普通玩家没有 STL 文件，只有手机里一张照片或草图。',
+      '对应本工坊的「2D 截面轮廓拖拽微调 + 图片轮廓解构 + 提花方格图解」工作流，让没有 3D 建模经验的手工爱好者也能从照片或轮廓快速起步。',
+    implementationStatus: '已落地 2D 轮廓微调与图片解构工作流；实物形态标定计划于 M5.0 开展。',
+    url: 'https://www-ui.is.s.u-tokyo.ac.jp/~takeo/papers/yuki_eg08_knitty.pdf',
   },
   {
     id: 'crochetbench',
     name: 'CrochetBench',
     venue: 'Multimodal Reasoning Benchmark',
     year: 2025,
-    authors: 'Open Fiber-AI Community',
-    institution: 'Cross-University',
+    authors: 'Peiyu Li, Xiaobao Huang, Nitesh V. Chawla',
+    institution: 'University of Notre Dame',
     direction: '多模态评测',
     inputType: '成品照片 / 符号图 / 文本图解',
-    outputType: '3D 空间推理与程序化针法验证',
+    outputType: '多模态钩针结构理解与空间推理评测',
     coreIdea:
-      '专门评测多模态大模型理解钩针图解和空间拓扑的能力，结论非常明确：纯 LLM 直接吐出 30 圈短针图解极易算错总针数和比例，必须结合「几何求解器 / 符号验证器」。',
+      '系统评测多模态大模型在理解钩针图解与三维空间拓扑方面的能力，揭示了纯语言模型直接生成长序列手工图解时容易出现针数漂移与结构不自洽的问题。',
     takeawayForUs:
-      '这就是为什么本工坊不用 AI 直接瞎编文字图解，而是让多模态模型只负责「理解图片形态 → 输出参数化 3D 轮廓与配色」，再交由确定性几何引擎编译 100% 针数精确的图解！',
+      '指导本工坊坚持「视觉理解与确定性编译分离」：AI 仅负责辅助提炼轮廓与配色，所有针数、分叉与合流均由确定性求解器生成并经独立三层程序回放校验。',
+    implementationStatus: '目前作为多模态评测参考指导架构边界，尚未内置自动化基准评测集。',
   },
 ];
 
@@ -136,27 +150,27 @@ export interface KnitVsCrochetRow {
 export const KNIT_VS_CROCHET_COMPARISON: KnitVsCrochetRow[] = [
   {
     dimension: '成型拓扑',
-    knitting: '常需拆分为前片/后片/袖片等二维裁片，织完再对目缝合',
-    crochet: '天然螺旋三维一体成型，单根活线圈可在空间任意起增减',
-    engineeringWin: '无需复杂 UV 展平或裁片排料，直接沿曲面等值线生成',
+    knitting: '横机/棒针常需维护整排活线圈或分片对目缝合',
+    crochet: '手工钩针仅在钩尖维护单个活线圈，可在空间任意方向连续起增减',
+    engineeringWin: '适合沿测地等值线展开，并通过分支执行规划器减少断线与留线圈负担',
   },
   {
-    dimension: '硬件/物理约束',
-    knitting: '横机（AutoKnit）受限于前后针床移圈步长、翻面与张力碰撞',
-    crochet: '纯手工一根钩针，只要相邻圈针数比在 [0.5×, 2.0×] 内即可稳定成型',
-    engineeringWin: '求解器从 NP-hard 调度降维成 O(N) 弧长采样 + 均匀布针',
+    dimension: '硬件与执行调度',
+    knitting: '横机（AutoKnit）受限于前后针床移圈步长、翻面与针床冲突',
+    crochet: '无需横机针床移圈，但多分支模型仍需依赖 DAG 排序与连续纱线追踪（Tracing）',
+    engineeringWin: 'M3.4 引入独立执行规划器，将分叉/合流排成连续整段执行并最小化断线与留针数',
   },
   {
     dimension: '局部曲率表达',
-    knitting: '依赖引返（Short Rows）与复杂收放针，对新手认知负担重',
-    crochet: '短针(X)/加针(V)/减针(A) 三个原语即可逼近绝大部分球面与双曲曲面',
-    engineeringWin: '图解极简可读，一套 Bresenham 调度即可生成标准 (nX, V)*6 句式',
+    knitting: '依赖引返（Short Rows）与收放针配合张力塑形',
+    crochet: '基础玩偶圈钩可用短针(X)/加针(V)/减针(A)配合变高针法逼近曲面',
+    engineeringWin: '结合周期压缩与错位布针，可生成可读性良好的 (nX, V)×6 句式，并经三层回放校验',
   },
   {
-    dimension: '图解可视化',
-    knitting: '以方格编织图为主，较难直观反映三维弧度变化',
-    crochet: '天然适配「圆形辐射符号图 + 逐圈 3D 纱线生长动画」',
-    engineeringWin: '边钩边拖动圈数滑块，彻底解决 StitchFlow 指出的数针断流问题',
+    dimension: '图解与跟钩体验',
+    knitting: '以方格织片图为主，空间立体对应较间接',
+    crochet: '天然适配「圆形辐射符号图 + 3D 逐针定位 + 节点门控跟钩」',
+    engineeringWin: '通过查看/工作双游标与专注跟钩视图，降低实际手工操作中的错针与丢进度风险',
   },
 ];
 
@@ -169,34 +183,34 @@ export interface IRBridgeRow {
 
 export const KSN_VS_CSN_BRIDGE: IRBridgeRow[] = [
   {
-    layer: '前端几何入口（网格离散）',
-    ksnReference: '无通用 3D 网格输入（偏参数化版型 JSON / 空白棒针画布）',
-    csnImplementation: 'OBJ / STL 三角网格切片 + 参数化轮廓 + 多模态图片轮廓解构',
-    meshSourceNote: '重点参考 AutoKnit / AmiGo / CrochetPARADE 的时间场等值线与弧长重采样',
+    layer: '前端几何与拓扑解耦',
+    ksnReference: '参数化版型或网格输入 → 拓扑图',
+    csnImplementation: 'Stage 1 针距无关 Reeb 拓扑求解 + Stage 2 工艺可行性评估与逐分支离散化',
+    meshSourceNote: '参考 AutoKnit / AmiGo 测地时间场与等值线思想，以 TypeScript 自主重写',
+  },
+  {
+    layer: 'M3.4 执行规划与路径追踪',
+    ksnReference: 'AutoKnit Tracing：从针目图推导连续编织路径与执行顺序',
+    csnImplementation: 'executionPlanner.ts：分支依赖 DAG → 连续分支段调度 → 断线/留线圈/重新接线规划',
+    meshSourceNote: '彻底消除多分支按高度交错的交替执行，产出全链路唯一执行序列',
   },
   {
     layer: 'Block 1 元数据与覆写',
-    ksnReference: 'schema_version、carrier_overrides、presentation 零拷贝重编',
-    csnImplementation: 'CSN-v1 元数据 + carrierOverrides 单针换色表 + stitchOverrides 针高表',
-    meshSourceNote: '参考 KSN v1 元数据与拓扑解耦思想，换色不破坏底层拓扑',
+    ksnReference: 'schema_version、carrier_overrides、表现层解耦',
+    csnImplementation: 'CSN-v1 元数据 + carrierOverrides / stitchOverrides / anchorOverrides 单针覆写',
+    meshSourceNote: '换色、针高与 BLO/FLO 覆写与底层拓扑解耦，并统一基于最终单针颜色审计',
   },
   {
-    layer: 'Block 2 唯一拓扑真值 (Loop DAG)',
-    ksnReference: 'loops、loop_edges、yarn_paths、open_loops（含针床/针位属性）',
-    csnImplementation: 'loops + Wale loopEdges + Course yarnPath + Stitch-Mesh 多边形面片 + openLoops',
-    meshSourceNote: '融合 CMU Stitch Meshes 四边/五边/三角面片与 KSN 拓扑不变量校验',
+    layer: 'Block 2 拓扑真值与程序回放',
+    ksnReference: 'loops、loop_edges、yarn_paths、open_loops',
+    csnImplementation: 'Loop DAG + Stitch-Mesh 面片 + HookFlow-Program-v1 显式操作程序 + 三层独立回放校验',
+    meshSourceNote: 'Layer A 程序自洽 / Layer B 与设计一致 / Layer C 图解与导出文档严格解析校验',
   },
   {
-    layer: '1:1 交互编辑写回',
-    ksnReference: 'cell_loops 严格 1:1 映射，编辑后校验并自动失效 Block 3 缓存',
-    csnImplementation: '拓扑图视图点击任意 loop_id 即时写回颜色或 X/T/F 针法，同步刷新 3D 与用线量',
-    meshSourceNote: '无需针床排布校验，仅需守恒 parentIds ≤ 2 / childIds ≤ 2 与 DAG 无环',
-  },
-  {
-    layer: 'Block 3 后端编译输出',
-    ksnReference: 'LiveLoopInventory + TransferPlanner → 四层机器色码 BMP',
-    csnImplementation: '完全舍弃横机移圈调度，直接派生 CN/US 文字图解、圆形 SVG 与 3D InstancedMesh',
-    meshSourceNote: '面向手工玩家而非横机，编译延迟控制在毫秒级',
+    layer: 'Block 3 多视图与伴钩输出',
+    ksnReference: '机器指令与可视化导出',
+    csnImplementation: 'CN/US 教程与结构节点注释、全量矢量 SVG、3D 实体纱线预览、移动端专注跟钩模式',
+    meshSourceNote: '面向手工创作者设计，所有视图均消费同一份执行计划与操作程序',
   },
 ];
 
@@ -212,34 +226,34 @@ export interface PipelineStage {
 export const PIPELINE_STAGES: PipelineStage[] = [
   {
     step: '01',
-    title: '输入形态：图片 / 3D 网格 / 轮廓',
-    input: '手机照片、手绘草图，或任意 .OBJ / .STL 网格',
-    method: '若为照片，由多模态视觉模型提取参数化 3D 截面轮廓（或直接 K-Means 量化为提花像素）；若为 3D 网格，直接做水平截面求交与轮廓重构。',
-    actionTab: 'image',
-    actionLabel: '去试图片转图解',
+    title: '输入与几何拓扑求解',
+    input: '照片轮廓、2D 截面或 .OBJ / .STL 三角网格',
+    method: '先以针距无关的高分辨率测地 Reeb 图识别主干、分叉与把手闭环，再按目标高度与线材密度评估各分支工艺可行性。',
+    actionTab: 'studio3d',
+    actionLabel: '打开 3D 求解器',
   },
   {
     step: '02',
-    title: '测地弧长等距切片',
-    input: '连续截面曲线 + 用户线材/钩针密度（Gauge）',
-    method: '沿母线弧长 ds = √(dr² + dy²) 按单针行高均匀切片，避免顶部和底部极点塌陷，精确计算每一圈周长对应的目标针数。',
+    title: 'AutoKnit 风格执行规划',
+    input: '分支依赖 DAG 与离散等值圈',
+    method: '通过 executionPlanner.ts 规划零交错的连续分支执行段、断线收口、留线圈与重新接线位置，将工作线束严格控制在单手单钩可行范围。',
     actionTab: 'studio3d',
-    actionLabel: '去调钩针密度',
+    actionLabel: '查看多分支排程',
   },
   {
     step: '03',
-    title: '曲率约束与错位布针',
-    input: '每圈目标针数序列',
-    method: '施加物理钩织倍率夹紧（0.5× ~ 2.0×）并标记陡峭预警；用 Bresenham 误差扩散均匀排布 V/A，并在偶数圈自动错位偏移消除六边形棱角。',
+    title: '显式程序编译与三层回放',
+    input: '排程后的针目拓扑图与用户单针覆写',
+    method: '编译为 HookFlow-Program-v1 原子操作程序，并经虚拟钩手三层独立回放校验（程序自洽、设计一致、导出 Markdown 结构注释一致）。',
     actionTab: 'studio3d',
-    actionLabel: '体验错位加减针',
+    actionLabel: '查看工艺自检',
   },
   {
     step: '04',
-    title: '多视图编译与交互伴钩',
-    input: 'Crochet Graph（针目父子连接图）',
-    method: '同步编译中文(X/V/A)与美式(sc/inc/dec)周期压缩图解、标准圆形 SVG 符号图、3D 实体纱线逐圈生长视图，并估算线量与耗时。',
-    actionTab: 'studio3d',
-    actionLabel: '查看 3D 逐圈预览',
+    title: '多视图导出与可靠跟钩',
+    input: '通过校验的执行计划与操作程序',
+    method: '同步输出中/美文图解、圆形符号图与 3D 逐针预览，支持双游标无损查看、关键节点强门控、设计版本冲突保护与移动端专注跟钩。',
+    actionTab: 'image',
+    actionLabel: '体验图片转图解',
   },
 ];

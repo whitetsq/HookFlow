@@ -1,4 +1,10 @@
-import type { GrowthDirection } from './types';
+import type {
+  GeodesicFieldSolverMode,
+  GeodesicSeedMode,
+  GeodesicSeedOptimizationReport,
+  GrowthDirection,
+} from './types';
+import { solveHeatGeodesicWithSeedOptimization } from './heatGeodesicSolver';
 
 export interface Vec3 {
   x: number;
@@ -66,6 +72,12 @@ export interface GeometricReebGraph {
   branches: GeometricReebBranch[];
   splitCount: number;
   mergeCount: number;
+  geodesicOptimization?: GeodesicSeedOptimizationReport;
+}
+
+export interface ReebSolveOptions {
+  fieldSolver?: GeodesicFieldSolverMode;
+  seedMode?: GeodesicSeedMode;
 }
 
 const HIGH_RES_ISO_LEVELS = 96;
@@ -856,6 +868,7 @@ export function solveGeometricReebGraph(
   triangles: Array<[number, number, number]>,
   direction: GrowthDirection,
   openTop: boolean,
+  options: ReebSolveOptions = {},
 ): GeometricReebGraph | null {
   if (!normalizedVertices || !triangles || triangles.length < 12) {
     return null;
@@ -866,7 +879,23 @@ export function solveGeometricReebGraph(
     return null;
   }
 
-  const { field, maxGeodesicNorm } = computeGeodesicHarmonicField(welded, direction, openTop);
+  const fieldSolver: GeodesicFieldSolverMode = options.fieldSolver ?? 'dijkstra_harmonic';
+  const seedMode: GeodesicSeedMode = options.seedMode ?? 'axis_direction';
+
+  let field: Float64Array;
+  let maxGeodesicNorm: number;
+  let geodesicOptimization: GeodesicSeedOptimizationReport | undefined;
+
+  if (fieldSolver === 'heat_geodesic') {
+    const heatRes = solveHeatGeodesicWithSeedOptimization(welded, direction, openTop, seedMode);
+    field = heatRes.field;
+    maxGeodesicNorm = heatRes.maxGeodesicNorm;
+    geodesicOptimization = heatRes.report;
+  } else {
+    const dijkstraRes = computeGeodesicHarmonicField(welded, direction, openTop);
+    field = dijkstraRes.field;
+    maxGeodesicNorm = dijkstraRes.maxGeodesicNorm;
+  }
   const geodesicPeakCount = countInteriorGeodesicPeaks(welded, field);
 
   const K = HIGH_RES_ISO_LEVELS;
@@ -1251,5 +1280,6 @@ export function solveGeometricReebGraph(
     branches,
     splitCount,
     mergeCount,
+    geodesicOptimization,
   };
 }

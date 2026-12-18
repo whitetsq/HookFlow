@@ -7,6 +7,7 @@ interface CircularSymbolChartProps {
   selectedLoopId?: number | null;
   onSelectRound: (roundNumber: number) => void;
   onSelectLoopId?: (loopId: number, roundNumber: number) => void;
+  defaultLayout?: 'strip' | 'radial';
 }
 
 interface ArmRenderMeta {
@@ -98,6 +99,32 @@ function renderSmallAnchorArc(cx: number, yBase: number, halfSpan: number, ancho
       />
     );
   }
+  if (anchor === 'FP') {
+    const r = halfSpan * 0.88;
+    return (
+      <path
+        key={key}
+        d={`M ${cx + r * 0.55} ${yBase - r * 0.7} C ${cx - r * 0.92} ${yBase - r * 0.65} ${cx - r * 0.92} ${yBase + r * 0.68} ${cx + r * 0.55} ${yBase + r * 0.72}`}
+        fill="none"
+        stroke="#3E6B5C"
+        strokeWidth={1.35}
+        strokeLinecap="round"
+      />
+    );
+  }
+  if (anchor === 'BP') {
+    const r = halfSpan * 0.88;
+    return (
+      <path
+        key={key}
+        d={`M ${cx - r * 0.55} ${yBase - r * 0.7} C ${cx + r * 0.92} ${yBase - r * 0.65} ${cx + r * 0.92} ${yBase + r * 0.68} ${cx - r * 0.55} ${yBase + r * 0.72}`}
+        fill="none"
+        stroke="#9A4A3A"
+        strokeWidth={1.35}
+        strokeLinecap="round"
+      />
+    );
+  }
   return null;
 }
 
@@ -127,6 +154,21 @@ function renderIncArmNode(
       </g>
     );
   }
+  if (arm.heightOp === 'ch') {
+    return (
+      <g key={key}>
+        <ellipse
+          cx={spread * 0.55}
+          cy={-s * 0.08}
+          rx={s * 0.36}
+          ry={s * 0.22}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.3}
+        />
+      </g>
+    );
+  }
   return (
     <g key={key}>
       <path
@@ -136,7 +178,7 @@ function renderIncArmNode(
         strokeWidth={1.45}
         strokeLinecap="round"
       />
-      {arm.heightOp === 'hdc' || arm.heightOp === 'dc' ? (
+      {arm.heightOp === 'hdc' || arm.heightOp === 'dc' || arm.heightOp === 'tr' ? (
         <>
           <line
             x1={spread - s * 0.28}
@@ -147,12 +189,23 @@ function renderIncArmNode(
             strokeWidth={1.3}
             strokeLinecap="round"
           />
-          {arm.heightOp === 'dc' && (
+          {(arm.heightOp === 'dc' || arm.heightOp === 'tr') && (
             <line
               x1={spread * 0.52 - s * 0.22}
-              y1={s * 0.08}
+              y1={s * 0.04}
               x2={spread * 0.52 + s * 0.22}
-              y2={-s * 0.16}
+              y2={-s * 0.18}
+              stroke={stroke}
+              strokeWidth={1.2}
+              strokeLinecap="round"
+            />
+          )}
+          {arm.heightOp === 'tr' && (
+            <line
+              x1={spread * 0.34 - s * 0.22}
+              y1={s * 0.34}
+              x2={spread * 0.34 + s * 0.22}
+              y2={s * 0.12}
               stroke={stroke}
               strokeWidth={1.2}
               strokeLinecap="round"
@@ -317,12 +370,26 @@ function renderJisSymbol(
     </g>
   );
 
-  // Height-mutated non-sc overrides (slst / hdc / dc) take their authentic JIS post shapes
-  if (kind === 'sc' && heightOp === 'slst') {
+  // Height-mutated non-sc overrides (slst / ch / hdc / dc / tr) take their authentic JIS post shapes
+  if ((kind === 'sc' || kind === 'MR') && heightOp === 'slst') {
     return wrap(<ellipse cx={0} cy={0} rx={s * 0.38} ry={s * 0.24} fill={overrideColor ?? '#18181B'} />);
   }
 
-  if (kind === 'sc' && heightOp === 'hdc') {
+  if ((kind === 'sc' || kind === 'MR') && heightOp === 'ch') {
+    return wrap(
+      <ellipse
+        cx={0}
+        cy={0}
+        rx={s * 0.54}
+        ry={s * 0.32}
+        fill="none"
+        stroke={overrideColor ?? '#2E4A8F'}
+        strokeWidth={1.35}
+      />,
+    );
+  }
+
+  if ((kind === 'sc' || kind === 'MR') && heightOp === 'hdc') {
     return wrap(
       <path
         d={`M 0 ${s * 0.72} L 0 ${-s * 0.72} M ${-s * 0.56} ${-s * 0.72} L ${s * 0.56} ${-s * 0.72}`}
@@ -334,10 +401,22 @@ function renderJisSymbol(
     );
   }
 
-  if (kind === 'sc' && heightOp === 'dc') {
+  if ((kind === 'sc' || kind === 'MR') && heightOp === 'dc') {
     return wrap(
       <path
         d={`M 0 ${s * 0.82} L 0 ${-s * 0.82} M ${-s * 0.56} ${-s * 0.82} L ${s * 0.56} ${-s * 0.82} M ${-s * 0.36} ${s * 0.14} L ${s * 0.36} ${-s * 0.18}`}
+        fill="none"
+        stroke={overrideColor ?? '#2E4A8F'}
+        strokeWidth={1.4}
+        strokeLinecap="round"
+      />,
+    );
+  }
+
+  if ((kind === 'sc' || kind === 'MR') && heightOp === 'tr') {
+    return wrap(
+      <path
+        d={`M 0 ${s * 0.92} L 0 ${-s * 0.92} M ${-s * 0.56} ${-s * 0.92} L ${s * 0.56} ${-s * 0.92} M ${-s * 0.36} ${-s * 0.04} L ${s * 0.36} ${-s * 0.32} M ${-s * 0.36} ${s * 0.38} L ${s * 0.36} ${s * 0.1}`}
         fill="none"
         stroke={overrideColor ?? '#2E4A8F'}
         strokeWidth={1.4}
@@ -418,10 +497,23 @@ export const CircularSymbolChart: React.FC<CircularSymbolChartProps> = ({
   selectedLoopId,
   onSelectRound,
   onSelectLoopId,
+  defaultLayout = 'strip',
 }) => {
-  const [chartLayout, setChartLayout] = useState<'strip' | 'radial'>('strip');
+  const [chartLayout, setChartLayout] = useState<'strip' | 'radial'>(defaultLayout);
   const totalRounds = pattern.rounds.length;
   const isJoinedPattern = pattern.csn.block1_metadata.roundJoinMode === 'joined';
+  const hasTrStitches = useMemo(
+    () => pattern.csn.block2_structures.loops.some((l) => l.heightOp === 'tr'),
+    [pattern],
+  );
+  const hasChStitches = useMemo(
+    () => pattern.csn.block2_structures.loops.some((l) => l.heightOp === 'ch'),
+    [pattern],
+  );
+  const hasPostStitches = useMemo(
+    () => pattern.csn.block2_structures.loops.some((l) => l.anchor === 'FP' || l.anchor === 'BP'),
+    [pattern],
+  );
 
   // Compact 6-7 round high-legibility sliding window centered around activeRound
   const windowSize = chartLayout === 'strip' ? Math.min(6, totalRounds) : Math.min(7, totalRounds);
@@ -511,6 +603,22 @@ export const CircularSymbolChart: React.FC<CircularSymbolChartProps> = ({
           </svg>
           <span>长针 F</span>
         </span>
+        {hasTrStitches && (
+          <span className="inline-flex items-center gap-1 text-[#2E4A8F]">
+            <svg width="13" height="15" viewBox="-10 -10 20 20">
+              {renderJisSymbol('sc', 'tr', undefined, 0, 0, 0, 7.5, 'leg-tr')}
+            </svg>
+            <span>长长针 E</span>
+          </span>
+        )}
+        {hasChStitches && (
+          <span className="inline-flex items-center gap-1 text-[#2E4A8F]">
+            <svg width="13" height="15" viewBox="-10 -10 20 20">
+              {renderJisSymbol('sc', 'ch', undefined, 0, 0, 0, 7.5, 'leg-ch')}
+            </svg>
+            <span>锁针 ch</span>
+          </span>
+        )}
         <span className="inline-flex items-center gap-1 text-[#2E4A8F]">
           <svg width="13" height="15" viewBox="-10 -10 20 20">
             {renderJisSymbol('sc', 'sc', 'BLO', 0, -1, 0, 6, 'leg-blo')}
@@ -523,6 +631,22 @@ export const CircularSymbolChart: React.FC<CircularSymbolChartProps> = ({
           </svg>
           <span>FLO</span>
         </span>
+        {hasPostStitches && (
+          <>
+            <span className="inline-flex items-center gap-1 text-[#3E6B5C]">
+              <svg width="14" height="16" viewBox="-10 -10 20 20">
+                {renderJisSymbol('sc', 'dc', 'FP', 0, -1, 0, 6.2, 'leg-fp')}
+              </svg>
+              <span>外钩 FP</span>
+            </span>
+            <span className="inline-flex items-center gap-1 text-[#9A4A3A]">
+              <svg width="14" height="16" viewBox="-10 -10 20 20">
+                {renderJisSymbol('sc', 'dc', 'BP', 0, -1, 0, 6.2, 'leg-bp')}
+              </svg>
+              <span>内钩 BP</span>
+            </span>
+          </>
+        )}
         {isJoinedPattern && (
           <span className="inline-flex items-center gap-1 text-[#2E4A8F]">
             <svg width="14" height="12" viewBox="-8 -6 16 12">
@@ -721,7 +845,11 @@ export const CircularSymbolChart: React.FC<CircularSymbolChartProps> = ({
                 fill="#2E4A8F"
                 fontWeight="600"
               >
-                {windowStart === 0 ? 'MR 环起' : `R${windowStart}↑`}
+                {windowStart === 0
+                  ? pattern.csn.block1_metadata.foundationMode === 'open_chain'
+                    ? 'ch 起圈'
+                    : 'MR 环起'
+                  : `R${windowStart}↑`}
               </text>
             </g>
 

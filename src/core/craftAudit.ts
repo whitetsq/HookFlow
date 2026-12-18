@@ -1,3 +1,4 @@
+import { getRoundDominantYarnColor } from './yarnColorAnalysis';
 import type {
   CraftAuditIssue,
   CraftAuditReport,
@@ -246,32 +247,13 @@ export function auditCrochetCraft(pattern: CrochetPatternResult): CraftAuditRepo
   // 5. Horizontal stripe jog suggestion when using continuous spiral on multi-color models
   // All stitches now store true yarn color (topology branch tints live in branchDisplayColor).
   const joinMode = pattern.csn.block1_metadata.roundJoinMode ?? 'spiral';
-  const resolveRoundYarnBand = (rd: CrochetRound): string => {
-    if (rd.stitches.length === 0) {
-      return rd.color.toLowerCase();
-    }
-    const counts = new Map<string, number>();
-    for (const st of rd.stitches) {
-      const token = st.color.toLowerCase();
-      counts.set(token, (counts.get(token) ?? 0) + 1);
-    }
-    let bestToken = rd.color.toLowerCase();
-    let bestCnt = -1;
-    for (const [token, cnt] of counts.entries()) {
-      if (cnt > bestCnt) {
-        bestCnt = cnt;
-        bestToken = token;
-      }
-    }
-    return bestToken;
-  };
 
   let bandChanges = 0;
   const bandChangeRounds: number[] = [];
   for (const branchRounds of roundsByBranch.values()) {
     for (let i = 1; i < branchRounds.length; i++) {
-      const prevBand = resolveRoundYarnBand(branchRounds[i - 1]);
-      const currBand = resolveRoundYarnBand(branchRounds[i]);
+      const prevBand = getRoundDominantYarnColor(branchRounds[i - 1]);
+      const currBand = getRoundDominantYarnColor(branchRounds[i]);
       if (currBand !== prevBand) {
         bandChanges++;
         bandChangeRounds.push(branchRounds[i].roundNumber);
@@ -365,6 +347,19 @@ export function auditCrochetCraft(pattern: CrochetPatternResult): CraftAuditRepo
       severity: 'warning',
       title: `独立钩织回放校验发现 ${replay.errors.length} 处异常`,
       detail: replay.errors.slice(0, 3).join('；'),
+      roundNumbers: [],
+    });
+  }
+
+  // 9. Continuous execution planning check (M3.4)
+  const execPlan = pattern.executionPlan ?? pattern.csn.executionPlan;
+  if (execPlan && !execPlan.metrics.valid) {
+    issues.push({
+      id: 'execution-plan-error',
+      code: 'program_replay_error',
+      severity: 'warning',
+      title: `执行规划检测到 ${execPlan.metrics.errors.length} 处调度异常`,
+      detail: execPlan.metrics.errors.slice(0, 3).join('；'),
       roundNumbers: [],
     });
   }

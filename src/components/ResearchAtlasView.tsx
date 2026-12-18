@@ -198,9 +198,17 @@ export const ResearchAtlasView: React.FC<ResearchAtlasViewProps> = ({ onNavigate
                 <p className="text-xs text-[#3F3F46] leading-relaxed pt-1">{paper.coreIdea}</p>
               </div>
 
-              <div className="bg-[#F6F7FA] rounded-lg px-3.5 py-2.5 text-xs text-[#27272A] leading-relaxed">
-                <span className="font-semibold text-[#2E4A8F]">对本项目的启发：</span>
-                {paper.takeawayForUs}
+              <div className="bg-[#F6F7FA] rounded-lg px-3.5 py-2.5 text-xs text-[#27272A] leading-relaxed flex flex-col gap-1.5">
+                <div>
+                  <span className="font-semibold text-[#2E4A8F]">对本项目的启发：</span>
+                  {paper.takeawayForUs}
+                </div>
+                {paper.implementationStatus && (
+                  <div className="pt-1.5 border-t border-[#E5E8F0] text-[#52525B]">
+                    <span className="font-semibold text-[#3F3F46]">当前实现边界：</span>
+                    {paper.implementationStatus}
+                  </div>
+                )}
               </div>
             </article>
           ))}

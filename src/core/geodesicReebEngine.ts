@@ -1,5 +1,6 @@
 import { auditCrochetCraft } from './craftAudit';
 import { compileCrochetProgram, replayAndVerifyCrochetProgram } from './crochetProgram';
+import { buildCrochetExecutionPlan, planBranchExecutionSchedule } from './executionPlanner';
 import {
   formatRoundFromStitches,
   scheduleRoundOperations,
@@ -12,6 +13,7 @@ import {
   type GeometricReebBranch,
   type IsoLoop,
   type IsoPoint,
+  type ReebSolveOptions,
   type Vec3,
 } from './reebTopologySolver';
 import type {
@@ -287,6 +289,7 @@ export function compileMeshGeodesicReeb(
   stitchOverrides: Record<number, StitchHeightOp> = {},
   roundJoinMode: RoundJoinMode = 'spiral',
   anchorOverrides: Record<number, StitchAnchor> = {},
+  geodesicOptions: ReebSolveOptions = {},
 ): CrochetPatternResult | null {
   if (!parsed.normalizedVertices || !parsed.triangles || parsed.triangles.length < 12) {
     return null;
@@ -298,6 +301,7 @@ export function compileMeshGeodesicReeb(
     parsed.triangles,
     direction,
     openTop,
+    geodesicOptions,
   );
   if (!geoGraph || geoGraph.branches.length === 0) {
     return null;
@@ -416,33 +420,22 @@ export function compileMeshGeodesicReeb(
     }
   }
 
-  // Kahn's priority-queue topological sort keyed by (isoValue, branchId, centroid.x):
-  // strictly guarantees parent.roundIndex < child.roundIndex for every DAG edge!
-  const inDegree = new Map<number, number>();
-  const ready: IsoLoop[] = [];
-  for (const lp of loopById.values()) {
-    const deg = lp.parentLoopIds.length;
-    inDegree.set(lp.id, deg);
-    if (deg === 0) ready.push(lp);
-  }
-
-  const orderedLoops: IsoLoop[] = [];
-  while (ready.length > 0) {
-    ready.sort(
-      (a, b) =>
-        a.isoValue - b.isoValue || a.branchId - b.branchId || a.centroid.x - b.centroid.x || a.id - b.id,
-    );
-    const curr = ready.shift()!;
-    orderedLoops.push(curr);
-    for (const cid of curr.childLoopIds) {
-      const nextDeg = (inDegree.get(cid) ?? 1) - 1;
-      inDegree.set(cid, nextDeg);
-      if (nextDeg === 0) {
-        const cl = loopById.get(cid);
-        if (cl) ready.push(cl);
-      }
-    }
-  }
+  // M3.4 Continuous Execution Planner: decouple topological branch extraction from hand-crochet order.
+  // Eliminates mid-branch alternation (B1->B2->B1->B2), minimizes yarn cuts & held live loops,
+  // while strictly preserving every parent-before-child DAG dependency.
+  const plannableBranches = geoGraph.branches.map((gb) => ({
+    id: gb.id,
+    label: branchLabelMap.get(gb.id) ?? `B${gb.id}`,
+    parentBranchIds: [...gb.parentBranchIds],
+    childBranchIds: [...gb.childBranchIds],
+    loops: discretizedByBranch.get(gb.id) ?? [],
+  }));
+  const schedule = planBranchExecutionSchedule(plannableBranches, heightCm, gauge.stitchWidthCm);
+  const orderedLoops: IsoLoop[] = schedule.orderedLoopIds
+    .map((id) => loopById.get(id))
+    .filter((lp): lp is IsoLoop => Boolean(lp));
+  const branchExecOrder = new Map<number, number>();
+  schedule.orderedBranchIds.forEach((bid, idx) => branchExecOrder.set(bid, idx));
 
   if (orderedLoops.length < 4) {
     return null;
@@ -480,7 +473,14 @@ export function compileMeshGeodesicReeb(
       const pRound = loopToRound.get(pLoop.id)!;
       if (pLoop.childLoopIds.length > 1) {
         isSplitChild = true;
-        const siblings = pLoop.childLoopIds.map((cid) => loopById.get(cid)!).filter(Boolean);
+        const siblings = pLoop.childLoopIds
+          .map((cid) => loopById.get(cid)!)
+          .filter(Boolean)
+          .sort(
+            (a, b) =>
+              (branchExecOrder.get(a.branchId) ?? 999) - (branchExecOrder.get(b.branchId) ?? 999) ||
+              a.branchId - b.branchId,
+          );
         const partitionBySibling = new Map<number, StitchNode[]>();
         for (const sib of siblings) partitionBySibling.set(sib.id, []);
 
@@ -600,7 +600,12 @@ export function compileMeshGeodesicReeb(
     } else if (parentLoops.length > 1) {
       isMergeChild = true;
       const mergeParts: string[] = [];
-      for (const pl of parentLoops) {
+      const orderedParentLoops = [...parentLoops].sort(
+        (a, b) =>
+          (branchExecOrder.get(a.branchId) ?? 999) - (branchExecOrder.get(b.branchId) ?? 999) ||
+          a.branchId - b.branchId,
+      );
+      for (const pl of orderedParentLoops) {
         const pr = loopToRound.get(pl.id)!;
         parentStitchesPool.push(...pr.stitches);
         mergeParts.push(
@@ -1051,8 +1056,26 @@ export function compileMeshGeodesicReeb(
     .filter((r) => r.status !== 'ok' && r.recommendation)
     .map((r) => `工艺可行性：${r.recommendation}`);
 
+  const executionPlan = buildCrochetExecutionPlan(rounds, events, {
+    baselineIsoValueSwitches: schedule.baselineIsoValueSwitches,
+    baselineInterleavedBranches: schedule.baselineInterleavedBranches,
+  });
+
+  const execPlanDiagnostic =
+    executionPlan.segments.length > 1
+      ? [
+          `执行规划：${executionPlan.segments.length} 个连续执行段 · ${executionPlan.metrics.yarnCutCount} 次断线 · ${executionPlan.metrics.reattachCount} 次接线${executionPlan.metrics.maxHeldLiveLoops > 0 ? ` · 最多暂存 ${executionPlan.metrics.maxHeldLiveLoops} 枚活线圈` : ''}${executionPlan.metrics.baselineInterleavedBranches > 0 ? `（已消除 ${executionPlan.metrics.baselineInterleavedBranches} 处分支交替）` : ''}`,
+        ]
+      : [];
+
+  const geodesicDiag = geoGraph.geodesicOptimization
+    ? [geoGraph.geodesicOptimization.summary]
+    : [];
+
   const diagnostics: string[] = [
+    ...geodesicDiag,
     `几何拓扑（${geoGraph.highResLevelCount} 层无关针距求解）+ 分支工艺规划：${branches.length} 条分支（${splitCount} 处分叉 · ${mergeCount} 处合流 · ${bloCount} 处 BLO 折角）`,
+    ...execPlanDiagnostic,
     ...stabilityAnomalies.map((a) => `分支稳定性提示：${a.detail}`),
     ...narrowTips,
   ];
@@ -1073,6 +1096,7 @@ export function compileMeshGeodesicReeb(
       diagnostics,
       branchStability,
       branchRealizability,
+      geodesicOptimization: geoGraph.geodesicOptimization,
     },
     block2_structures: {
       loops: allLoops,
@@ -1084,11 +1108,12 @@ export function compileMeshGeodesicReeb(
       events,
     },
     validation,
+    executionPlan,
   };
 
   const result: CrochetPatternResult = {
     title: parsed.name.replace(/\.(obj|stl)$/i, ''),
-    subtitle: `测地 Reeb 网格 · ${branches.length} 分支 · ${parsed.triangleCount.toLocaleString()} 面`,
+    subtitle: `${geoGraph.geodesicOptimization ? 'AmiGo 热传导测地' : '测地 Reeb 网格'} · ${branches.length} 分支 · ${parsed.triangleCount.toLocaleString()} 面`,
     heightCm,
     maxWidthCm: Number(maxWidthCm.toFixed(1)),
     gauge,
@@ -1104,6 +1129,8 @@ export function compileMeshGeodesicReeb(
     accents: [],
     referenceMeshPositions: parsed.normalizedPositions,
     csn,
+    executionPlan,
+    geodesicOptimization: geoGraph.geodesicOptimization,
   };
 
   const program = compileCrochetProgram(result);

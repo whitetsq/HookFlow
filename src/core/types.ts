@@ -1,8 +1,47 @@
 export type StitchKind = 'MR' | 'sc' | 'inc' | 'dec';
 
-export type StitchHeightOp = 'slst' | 'sc' | 'hdc' | 'dc';
+export type StitchHeightOp = 'slst' | 'sc' | 'hdc' | 'dc' | 'tr' | 'ch';
 
-export type StitchAnchor = 'both' | 'BLO' | 'FLO';
+export type StitchAnchor = 'both' | 'BLO' | 'FLO' | 'FP' | 'BP';
+
+export type GeodesicFieldSolverMode = 'dijkstra_harmonic' | 'heat_geodesic';
+
+export type GeodesicSeedMode = 'axis_direction' | 'amigo_auto';
+
+export interface SeedCandidateScore {
+  id: string;
+  label: string;
+  strategy:
+    | 'bottom_axis'
+    | 'top_axis'
+    | 'pca_neg'
+    | 'pca_pos'
+    | 'geodesic_tip_a'
+    | 'geodesic_tip_b';
+  seedVertexCount: number;
+  seedPosition: [number, number, number];
+  branchCount: number;
+  splitCount: number;
+  mergeCount: number;
+  maxCurvatureRatio: number;
+  curvatureEnergy: number;
+  uniformityPenalty: number;
+  totalScore: number;
+  isSelected: boolean;
+}
+
+export interface GeodesicSeedOptimizationReport {
+  solver: GeodesicFieldSolverMode;
+  seedMode: GeodesicSeedMode;
+  selectedCandidateId: string;
+  selectedCandidateLabel: string;
+  candidates: SeedCandidateScore[];
+  heatTimeStep: number;
+  pcgHeatIterations: number;
+  pcgPoissonIterations: number;
+  solveTimeMs: number;
+  summary: string;
+}
 
 export type FacePolygonKind = 'quad' | 'pentagon' | 'triangle';
 
@@ -268,6 +307,8 @@ export interface StitchNode {
   branchDisplayColor?: string;
   /** True if color came from Block 1 carrier_overrides */
   hasColorOverride?: boolean;
+  /** Optional multi-round deep spike anchor depth (default 1 = previous round, 2+ = deeper rounds) */
+  spikeDepth?: number;
 }
 
 export interface LoopEdge {
@@ -358,6 +399,18 @@ export type CrochetProgramInstruction =
       stitch: ProgramStitchSpec;
       consumes: 2;
       produces: 1;
+    }
+  | {
+      op: 'yarn_transition';
+      transitionKind: ExecutionTransitionKind;
+      fromBranchId: number;
+      toBranchId: number;
+      requiresYarnCut: boolean;
+      holdsLiveLoops: boolean;
+      heldLiveLoopsCount: number;
+      requiresReattach: boolean;
+      reattachParentRound?: number;
+      reattachParentStitchIndex?: number;
     };
 
 export interface CrochetRoundProgram {
@@ -433,7 +486,7 @@ export interface CrochetReplayReport {
 export interface CSNContainer {
   block1_metadata: {
     schemaVersion: 'CSN-v1';
-    constructionMode: 'spiral_round' | 'geodesic_reeb';
+    constructionMode: 'spiral_round' | 'geodesic_reeb' | 'dsl_pattern';
     crochetMode?: CrochetMode;
     foundationMode?: FoundationMode;
     roundJoinMode?: RoundJoinMode;
@@ -446,6 +499,7 @@ export interface CSNContainer {
     diagnostics: string[];
     branchStability?: BranchStabilityDiagnostics;
     branchRealizability?: BranchRealizabilitySummary[];
+    geodesicOptimization?: GeodesicSeedOptimizationReport;
   };
   block2_structures: {
     loops: StitchNode[];
@@ -460,6 +514,8 @@ export interface CSNContainer {
   program?: CrochetProgram;
   /** Independent virtual-crocheter replay verification report (M3.1) */
   replayVerification?: CrochetReplayReport;
+  /** M3.4 AutoKnit-inspired continuous execution schedule & yarn lifecycle plan */
+  executionPlan?: CrochetExecutionPlan;
   validation: CSNValidationReport;
 }
 
@@ -497,6 +553,21 @@ export interface CrochetRound {
   stitches: StitchNode[];
 }
 
+export type PBDPhysicsMode = 'tethered' | 'free';
+
+export interface PBDPhysicsOptions {
+  /** 'free' = CrochetPARADE-style target-free relaxation (zero pull to target); 'tethered' = soft fiberfill/target support */
+  mode?: PBDPhysicsMode;
+  /** Bending resistance (0..1), default 0.32 */
+  bendingStiffness?: number;
+  /** Enable O(N) spatial-hash stitch-stitch self-collision repulsion, default true */
+  enableSelfCollision?: boolean;
+  /** Internal outward fiberfill pressure for closed topologies (0..1), default auto */
+  inflationPressure?: number;
+  /** Optional physical plinth floor y >= 0, default true */
+  groundFloor?: boolean;
+}
+
 export interface PBDSimulationResult {
   /** Relaxed 3D positions indexed by stitch loop.id */
   relaxedPositions: Map<number, [number, number, number]>;
@@ -509,6 +580,47 @@ export interface PBDSimulationResult {
   highDriftCount: number;
   iterations: number;
   solveTimeMs: number;
+  /** M4.0 XPBD physical diagnostics */
+  mode?: PBDPhysicsMode;
+  meanStrainPct?: number;
+  maxStrainPct?: number;
+  outOfPlaneAmplitudeMm?: number;
+  collisionResolvedCount?: number;
+  boundingBoxCm?: { width: number; depth: number; height: number };
+}
+
+export interface DslCompileError {
+  line: number;
+  column?: number;
+  severity: 'error' | 'warning';
+  message: string;
+}
+
+export interface DslTemplate {
+  id: string;
+  name: string;
+  englishName: string;
+  category: '立体玩偶' | '双曲曲面' | '蕾丝花片' | '实用容器';
+  badge: string;
+  description: string;
+  source: string;
+}
+
+export interface DslCompileResult {
+  ok: boolean;
+  errors: DslCompileError[];
+  warnings: DslCompileError[];
+  pattern: CrochetPatternResult | null;
+  physics: PBDSimulationResult | null;
+  stats: {
+    parsedLines: number;
+    roundCount: number;
+    stitchCount: number;
+    shellCount: number;
+    chainBridgeCount: number;
+    skipCount: number;
+    hasTallStitches: boolean;
+  };
 }
 
 export interface CrochetPatternResult {
@@ -535,8 +647,12 @@ export interface CrochetPatternResult {
   program?: CrochetProgram;
   /** Independent virtual-crocheter replay verification report (M3.1) */
   replayVerification?: CrochetReplayReport;
+  /** M3.4 AutoKnit-inspired continuous execution schedule & yarn lifecycle plan */
+  executionPlan?: CrochetExecutionPlan;
   /** L4 craft-level crochetability audit report */
   craftAudit?: CraftAuditReport;
+  /** M4.1 AmiGo Heat-Method geodesic field & seed optimization report */
+  geodesicOptimization?: GeodesicSeedOptimizationReport;
 }
 
 export interface TapestryColor {
@@ -583,18 +699,46 @@ export interface AIProfileAnalysis {
 }
 
 // ============================================================================
-// M3.3: Round-by-Round Follow-Along Companion Types
+// M3.3 / M3.3.1: Round-by-Round Follow-Along Companion Types
 // ============================================================================
 
-export interface FollowAlongProgress {
-  /** 1-based round number currently being crocheted */
-  currentRound: number;
-  /** Number of stitches already completed in currentRound (0 .. currentRound.stitchCount) */
+export type FollowAlongGranularity = 'stitch' | 'group' | 'round';
+
+export interface FollowAlongWorkCursor {
+  /** 1-based round number where actual crocheting progress sits */
+  roundNumber: number;
+  /** Number of stitches already completed in roundNumber (0 .. round.stitchCount) */
   completedStitchesInRound: number;
+}
+
+export interface FollowAlongViewCursor {
+  /** 1-based round number currently being previewed/inspected */
+  roundNumber: number;
+  /** Optional 0-based stitch index being inspected inside roundNumber */
+  stitchIndex?: number;
+}
+
+export interface FollowAlongProgress {
+  /** Backward-compatible mirror of workCursor.roundNumber (1-based) */
+  currentRound: number;
+  /** Backward-compatible mirror of workCursor.completedStitchesInRound */
+  completedStitchesInRound: number;
+  /** M3.3.1 Authoritative work progress cursor (never overwritten by browsing) */
+  workCursor?: FollowAlongWorkCursor;
+  /** M3.3.1 Non-destructive inspection cursor when viewing another round/stitch */
+  viewCursor?: FollowAlongViewCursor | null;
   /** Unique sorted 1-based round numbers marked complete */
   completedRounds: number[];
-  /** Unique sorted 1-based round numbers whose structural checkpoint was acknowledged */
+  /** Legacy numeric acknowledged round numbers (kept for .hookflow backward compatibility) */
   acknowledgedEvents: number[];
+  /** M3.3.1 Stable string IDs of acknowledged structural checkpoints */
+  acknowledgedEventIds?: string[];
+  /** M3.3.1 Stable string IDs of explicitly skipped structural checkpoints (audited) */
+  skippedEventIds?: string[];
+  /** M3.3.1 Program-derived fingerprint binding this progress to a specific compiled design */
+  designFingerprint?: string;
+  /** M3.3.1 Per-round program signatures for granular compatibility detection */
+  roundFingerprints?: string[];
   /** Optional ISO timestamp of the most recent craft update */
   updatedAt?: string;
 }
@@ -620,29 +764,167 @@ export interface FollowAlongStitchGuide {
   shortToken: string;
   /** Clear human-readable instruction for this single stitch */
   actionLabel: string;
-  /** Detailed cue (e.g. parent anchor hint, inc arm role, color change cue) */
+  /** Detailed cue (e.g. parent anchor hint, inc arm role, color change cue, upcoming color prep) */
   detailCue: string;
   /** Exact parent stitch IDs in the previous round */
   parentIds: number[];
   /** 1-based indices within parent round(s) for human reading */
   parentPositionsLabel: string | null;
+  /** Optional advance cue when the very next stitch switches to a different yarn color */
+  upcomingColorChangeHex?: string | null;
+}
+
+export interface FollowAlongStitchGroup {
+  /** 0-based group index inside the round */
+  groupIndex: number;
+  /** Total number of groups in this round */
+  totalGroups: number;
+  /** 0-based first stitch index (inclusive) */
+  startStitchIndex: number;
+  /** 0-based last stitch index (inclusive) */
+  endStitchIndex: number;
+  /** Number of stitches in this group */
+  stitchCount: number;
+  /** Human-readable group notation (e.g. "4X, V" or "2 sc, inc") */
+  label: string;
+  /** True when derived from an exact periodic repeat unit (e.g. (4X, V) × 6) */
+  isPeriodicRepeat: boolean;
 }
 
 export interface FollowAlongStructuralAlert {
+  /** Stable semantic checkpoint ID */
   id: string;
-  kind: 'split' | 'merge' | 'color_change' | 'anchor_round' | 'foundation' | 'joined_turning';
+  kind:
+    | 'split'
+    | 'split_reattach'
+    | 'merge'
+    | 'execution_transition'
+    | 'color_change'
+    | 'intra_color_change'
+    | 'anchor_round'
+    | 'foundation'
+    | 'joined_turning';
   severity: 'important' | 'info';
   title: string;
   detail: string;
   requiresAck: boolean;
+  /** 1-based round number this alert applies to */
+  roundNumber: number;
+  /** Optional target branch ID when tied to a split/reattach/merge */
+  branchId?: number;
 }
 
 export interface FollowAlongViewportFocus {
-  /** Global StitchNode ID currently being worked (highlighted with halo) */
+  /** Global StitchNode ID currently being worked or inspected (highlighted with halo) */
   activeStitchId: number | null;
   /** Parent StitchNode IDs that the hook inserts into for the active stitch */
   parentStitchIds: number[];
   /** Number of completed stitches within activeRound (0..round.stitchCount) */
   completedCountInActiveRound: number;
 }
+
+export interface FollowAlongCompatibilityReport {
+  status: 'compatible' | 'future_only_changed' | 'conflict';
+  reason: string;
+  changedCompletedRounds: number[];
+  workRoundChanged: boolean;
+  hasWorkProgress: boolean;
+}
+
+// ============================================================================
+// M3.4: AutoKnit-Inspired Continuous Execution Planning & Yarn Tracing Types
+// ============================================================================
+
+export type ExecutionEntryAction =
+  | 'start_magic_ring'
+  | 'start_open_chain'
+  | 'continue_split_branch'
+  | 'reattach_split_branch'
+  | 'merge_join_continue'
+  | 'start_independent_branch';
+
+export type ExecutionExitAction =
+  | 'continue_to_child'
+  | 'continue_to_merge'
+  | 'fasten_off_terminal'
+  | 'fasten_off_hold_loops'
+  | 'finish_work';
+
+export type ExecutionTransitionKind =
+  | 'continue_split'
+  | 'fasten_off_and_reattach'
+  | 'hold_loops_and_reattach'
+  | 'hold_loops_and_start_independent'
+  | 'merge_join_continue';
+
+export interface ExecutionSegment {
+  segmentIndex: number;
+  branchId: number;
+  branchLabel: string;
+  startRound: number;
+  endRound: number;
+  roundCount: number;
+  stitchCount: number;
+  /** 1-based sequential yarn strand index used across this unbroken segment */
+  yarnStrandId: number;
+  entryAction: ExecutionEntryAction;
+  exitAction: ExecutionExitAction;
+  prerequisiteBranchIds: number[];
+  reattachParentRound?: number;
+  reattachParentBranchId?: number;
+  reattachParentStitchIndex?: number;
+  heldLiveLoopsCount?: number;
+  summary: string;
+}
+
+export interface ExecutionTransition {
+  id: string;
+  kind: ExecutionTransitionKind;
+  fromSegmentIndex: number;
+  toSegmentIndex: number;
+  fromBranchId: number;
+  toBranchId: number;
+  fromBranchLabel: string;
+  toBranchLabel: string;
+  /** 1-based round number immediately before this transition */
+  afterRound: number;
+  /** 1-based round number immediately after this transition */
+  beforeRound: number;
+  requiresYarnCut: boolean;
+  holdsLiveLoops: boolean;
+  heldLiveLoopsCount: number;
+  requiresReattach: boolean;
+  reattachParentRound?: number;
+  reattachParentStitchIndex?: number;
+  instructionCn: string;
+  instructionUs: string;
+}
+
+export interface ExecutionPlanMetrics {
+  segmentCount: number;
+  branchSwitchCount: number;
+  yarnCutCount: number;
+  reattachCount: number;
+  independentStartCount: number;
+  totalYarnStrands: number;
+  maxWorkingStrands: number;
+  maxConcurrentOpenBranches: number;
+  maxHeldLiveLoops: number;
+  meanContinuousSegmentRounds: number;
+  interleavedBranchCount: number;
+  baselineIsoValueSwitches: number;
+  baselineInterleavedBranches: number;
+  valid: boolean;
+  errors: string[];
+}
+
+export interface CrochetExecutionPlan {
+  schemaVersion: 'HookFlow-ExecPlan-v1';
+  orderedBranchIds: number[];
+  segments: ExecutionSegment[];
+  transitions: ExecutionTransition[];
+  metrics: ExecutionPlanMetrics;
+}
+
+
 

@@ -43,6 +43,7 @@ interface CrochetViewport3DProps {
   selectedLoopId: number | null;
   onSelectLoopId: (loopId: number) => void;
   followAlongFocus?: FollowAlongViewportFocus | null;
+  compact?: boolean;
 }
 
 type CameraPreset = 'iso' | 'front' | 'top';
@@ -233,6 +234,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
   selectedLoopId,
   onSelectLoopId,
   followAlongFocus = null,
+  compact = false,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -493,24 +495,8 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
     let renderDirty = false;
 
     function afterDraw(cb: () => void) {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      if (!gl || typeof gl.fenceSync !== 'function') {
-        frameId = window.setTimeout(cb, 40);
-        return;
-      }
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
-        if (disposed) return;
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
-        } else {
-          if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 24);
-        }
-      };
-      frameId = window.setTimeout(poll, 5);
+      // Bounded cooldown in software WebGL mode avoids SwiftShader fenceSync stalls that block subsequent repaints
+      frameId = window.setTimeout(cb, 24);
     }
 
     function requestRender() {
@@ -602,6 +588,9 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       modelGroup.add(halo);
     }
 
+    let lastFramedDslPattern: CrochetPatternResult | null = null;
+    let lastModelCenterY = 0.96;
+
     function rebuildModel(
       pat: CrochetPatternResult,
       visRound: number,
@@ -629,8 +618,71 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       const getStitchPos = (st: StitchNode): [number, number, number] =>
         sim?.relaxedPositions.get(st.id) ?? st.position;
 
+      const isDslPattern = pat.csn.block1_metadata.constructionMode === 'dsl_pattern';
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const rd of pat.rounds) {
+        for (const st of rd.stitches) {
+          const p = getStitchPos(st);
+          if (p[0] < minX) minX = p[0];
+          if (p[0] > maxX) maxX = p[0];
+          if (p[1] < minY) minY = p[1];
+          if (p[1] > maxY) maxY = p[1];
+          if (p[2] < minZ) minZ = p[2];
+          if (p[2] > maxZ) maxZ = p[2];
+        }
+      }
+
+      let sceneUnitsPerCm = 2.2 / Math.max(pat.heightCm, 1);
+      if (Number.isFinite(minX)) {
+        const spanX = maxX - minX;
+        const spanY = maxY - minY;
+        const spanZ = maxZ - minZ;
+        if (isDslPattern) {
+          const maxSceneSpan = Math.max(spanX, spanY, spanZ, 0.25);
+          const maxPhysCm = Math.max(pat.maxWidthCm, pat.heightCm, 1);
+          sceneUnitsPerCm = maxSceneSpan / maxPhysCm;
+        }
+
+        const centerY = (minY + maxY) * 0.5;
+        lastModelCenterY = isDslPattern ? Math.max(0.2, centerY) : Math.max(0.75, centerY);
+
+        if (pat !== lastFramedDslPattern) {
+          lastFramedDslPattern = pat;
+          const horizSpan = Math.max(spanX, spanZ, 0.5);
+          const isFlatWide = isDslPattern && spanY < horizSpan * 0.58;
+          const boundingRadius = Math.max(1.15, Math.hypot(horizSpan * 0.55, spanY * 0.55));
+          const distScale = Math.max(1.08, boundingRadius / 1.12);
+          const targetY = isFlatWide ? Math.max(0.18, centerY) : Math.max(0.45, centerY);
+          camTargetPos = null;
+          camTargetLook = null;
+          if (isFlatWide) {
+            camera.position.set(
+              1.95 * distScale,
+              targetY + (3.15 - targetY) * distScale,
+              2.85 * distScale,
+            );
+            controls.target.set(0, targetY, 0);
+          } else {
+            camera.position.set(
+              2.85 * distScale,
+              targetY + Math.max(1.15, 2.25 - targetY) * distScale,
+              3.75 * distScale,
+            );
+            controls.target.set(0, targetY, 0);
+          }
+          controls.update();
+        }
+      } else {
+        lastModelCenterY = 0.96;
+      }
+
       const baseScale =
-        (2.2 / Math.max(pat.heightCm, 1)) * pat.gauge.stitchWidthCm * 0.92 * pat.gauge.yarnRadiusScale;
+        sceneUnitsPerCm * pat.gauge.stitchWidthCm * 0.92 * pat.gauge.yarnRadiusScale;
 
       const effectiveSelectedId = followFocus?.activeStitchId ?? selLoopId;
       const selectedStitch =
@@ -899,18 +951,28 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
             const heightFactor =
               st.heightOp === 'slst'
                 ? 0.56
-                : st.heightOp === 'dc'
-                  ? 1.52
-                  : st.heightOp === 'hdc'
-                    ? 1.25
-                    : 1.0;
+                : st.heightOp === 'ch'
+                  ? 0.68
+                  : st.heightOp === 'tr'
+                    ? 1.88
+                    : st.heightOp === 'dc'
+                      ? 1.52
+                      : st.heightOp === 'hdc'
+                        ? 1.25
+                        : 1.0;
 
             const posArr = getStitchPos(st);
             _pos.set(posArr[0], posArr[1], posArr[2]);
             _norm.set(st.normal[0], st.normal[1], st.normal[2]).normalize();
-            if (st.heightOp === 'hdc' || st.heightOp === 'dc') {
-              _pos.addScaledVector(_norm, baseScale * (heightFactor - 1.0) * 0.4);
+            if (st.heightOp === 'hdc' || st.heightOp === 'dc' || st.heightOp === 'tr') {
+              _pos.addScaledVector(_norm, baseScale * (heightFactor - 1.0) * 0.36);
             }
+            if (st.anchor === 'FP') {
+              _pos.addScaledVector(_norm, baseScale * 0.28);
+            } else if (st.anchor === 'BP') {
+              _pos.addScaledVector(_norm, -baseScale * 0.24);
+            }
+            const spikeStretch = st.spikeDepth && st.spikeDepth > 1 ? 1 + (st.spikeDepth - 1) * 0.65 : 1.0;
             _tan.set(st.tangent[0], st.tangent[1], st.tangent[2]).normalize();
             // Binormal = normal x tangent (points upward along meridian)
             _binorm.crossVectors(_norm, _tan).normalize();
@@ -935,12 +997,14 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
                     ? 1.12
                     : 1.0;
             // Interlocking width/height calibrated so adjacent braided FLO/BLO arches meet seamlessly
+            const isChain = st.heightOp === 'ch';
             _scaleVec.set(
-              baseScale * 1.14 * jitter * activeBoost,
-              baseScale * 1.06 * heightFactor * jitter * activeBoost,
+              baseScale * (isChain ? 0.92 : 1.14) * jitter * activeBoost,
+              baseScale * (isChain ? 0.62 : 1.06) * heightFactor * spikeStretch * jitter * activeBoost,
               baseScale *
-                0.96 *
-                (st.heightOp === 'hdc' || st.heightOp === 'dc' ? 1.14 : 1.0) *
+                (isChain ? 0.68 : 0.96) *
+                (st.heightOp === 'hdc' || st.heightOp === 'dc' || st.heightOp === 'tr' ? 1.12 : 1.0) *
+                (st.anchor === 'FP' ? 1.18 : 1.0) *
                 jitter *
                 activeBoost,
             );
@@ -950,7 +1014,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
             _mat.setPosition(_pos);
             instMesh.setMatrixAt(i, _mat);
 
-            if (sim) {
+            if (sim && sim.mode !== 'free') {
               // Millimeter geometric deviation heatmap (<1.8mm sage, 1.8-4mm amber, >4mm terracotta)
               const errMm = sim.perStitchErrorMm.get(st.id) ?? 0;
               if (errMm < 1.8) {
@@ -1010,8 +1074,11 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
           }
         }
 
-        // Inner plump fiberfill / yarn lining core (hidden during PBD relaxation so pure tension shell is visible)
-        if (!sim) {
+        // Inner plump fiberfill / yarn lining core (hidden during PBD relaxation or open DSL lace/hyperbolic pieces)
+        const skipCoreForOpenDsl =
+          pat.csn.block1_metadata.constructionMode === 'dsl_pattern' &&
+          pat.csn.block1_metadata.openTop;
+        if (!sim && !skipCoreForOpenDsl) {
           const coreGeo = buildInnerCoreGeometry(pat, clampedRounds);
           if (coreGeo) {
             const coreMesh = new THREE.Mesh(coreGeo, coreMat);
@@ -1157,15 +1224,16 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
     }
 
     function setCameraPreset(preset: CameraPreset) {
+      const lookY = lastModelCenterY;
       if (preset === 'iso') {
-        camTargetPos = new THREE.Vector3(3.35, 2.35, 4.45);
-        camTargetLook = new THREE.Vector3(0, 0.96, 0);
+        camTargetPos = new THREE.Vector3(3.15, lookY < 0.6 ? 2.95 : 2.35, 3.95);
+        camTargetLook = new THREE.Vector3(0, lookY, 0);
       } else if (preset === 'front') {
-        camTargetPos = new THREE.Vector3(0, 1.15, 5.1);
-        camTargetLook = new THREE.Vector3(0, 0.96, 0);
+        camTargetPos = new THREE.Vector3(0, Math.max(0.85, lookY + 0.2), 4.65);
+        camTargetLook = new THREE.Vector3(0, lookY, 0);
       } else {
-        camTargetPos = new THREE.Vector3(0, 5.2, 0.45);
-        camTargetLook = new THREE.Vector3(0, 0.85, 0);
+        camTargetPos = new THREE.Vector3(0, 4.95, 0.45);
+        camTargetLook = new THREE.Vector3(0, Math.min(lookY, 0.85), 0);
       }
       requestRender();
     }
@@ -1279,7 +1347,11 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
 
   return (
     <div
-      className="relative w-full h-[500px] lg:h-[calc(100vh-148px)] lg:min-h-[560px] lg:max-h-[720px] bg-[#EFEFEB] overflow-hidden rounded-xl border border-[#E2E2DC]"
+      className={
+        compact
+          ? 'relative w-full h-full min-h-[170px] bg-[#EFEFEB] overflow-hidden rounded-xl border border-[#E2E2DC]'
+          : 'relative w-full h-[500px] lg:h-[calc(100vh-148px)] lg:min-h-[560px] lg:max-h-[720px] bg-[#EFEFEB] overflow-hidden rounded-xl border border-[#E2E2DC]'
+      }
       data-testid="crochet-3d-viewport"
       data-view-mode={viewMode}
       data-active-round={activeRound}
@@ -1297,64 +1369,104 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       )}
 
       {/* Minimal top-left active round, 3D topology legend & PBD readout (no backdrop-filter over WebGL) */}
-      <div className="pointer-events-none absolute top-4 left-4 z-10 flex flex-col gap-0.5 bg-[#FFFFFF]/95 border border-[#E2E2DC] rounded-lg px-3.5 py-2.5 shadow-xs max-w-[90%]">
-        <div className="flex items-center gap-2 text-xs text-[#646460]">
-          <span className="font-medium text-[#18181B]">{pattern.title}</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">
-            R{activeRound} / {pattern.rounds.length}
+      {compact ? (
+        <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 flex items-center gap-2 bg-[#FFFFFF]/95 border border-[#E2E2DC] rounded-lg px-2.5 py-1.5 shadow-xs text-[11px] text-[#3F3F46] max-w-[82%]">
+          <span className="font-mono font-semibold text-[#18181B] tabular-nums whitespace-nowrap">
+            R{activeRound}/{pattern.rounds.length}
           </span>
+          <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+          <span className="text-[#2E4A8F] whitespace-nowrap">蓝环当前针</span>
+          {followAlongFocus && followAlongFocus.parentStitchIds.length > 0 && (
+            <span className="text-[#2F7A5E] whitespace-nowrap">绿环父针位</span>
+          )}
         </div>
-        {currentRoundObj && (
-          <div className="text-xs font-mono text-[#2E4A8F] font-medium tabular-nums truncate">
-            {currentRoundObj.cnText}
-          </div>
-        )}
-        {followAlongFocus && currentRoundObj && (
-          <div
-            className="mt-1 pt-1 border-t border-[#ECECE6] flex flex-wrap items-center gap-x-2 text-[11px] text-[#3F3F46]"
-            data-testid="viewport-follow-hud"
-          >
-            <span className="font-semibold text-[#2E4A8F]">跟钩定位</span>
+      ) : (
+        <div className="pointer-events-none absolute top-4 left-4 z-10 flex flex-col gap-0.5 bg-[#FFFFFF]/95 border border-[#E2E2DC] rounded-lg px-3.5 py-2.5 shadow-xs max-w-[90%]">
+          <div className="flex items-center gap-2 text-xs text-[#646460]">
+            <span className="font-medium text-[#18181B]">{pattern.title}</span>
+            <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
-              已完成 {followAlongFocus.completedCountInActiveRound}/{currentRoundObj.stitchCount} 针
+              R{activeRound} / {pattern.rounds.length}
             </span>
-            <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
-            <span className="text-[#2E4A8F]">蓝环当前针</span>
-            {followAlongFocus.parentStitchIds.length > 0 && (
-              <span className="text-[#2F7A5E]">绿环父针位</span>
-            )}
           </div>
-        )}
-        {viewMode === 'topology3d' && (
-          <div
-            className="mt-1 pt-1 border-t border-[#ECECE6] flex flex-wrap items-center gap-x-2 text-[11px] text-[#3F3F46]"
-            data-testid="topology-3d-legend"
-          >
-            <span className="font-semibold text-[#2E4A8F]">3D 立体拓扑</span>
-            <span>点击节点定位</span>
-            <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
-            <span className="text-[#2E4A8F]">四边 Quad</span>
-            <span className="text-[#3E6B5C]">五边加针</span>
-            <span className="text-[#B86B22]">三角减针</span>
-          </div>
-        )}
-        {physicsRelaxed && pbdSimulation && (
-          <div
-            className="mt-1 pt-1 border-t border-[#ECECE6] flex flex-wrap items-center gap-x-2 text-[11px] font-mono tabular-nums text-[#3F3F46]"
-            data-testid="pbd-error-readout"
-          >
-            <span className="font-semibold text-[#3E6B5C]">形态松弛预览</span>
-            <span>模拟位移 {pbdSimulation.meanErrorMm}mm</span>
-            <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
-            <span>最大 {pbdSimulation.maxErrorMm}mm</span>
-            <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
-            <span>{pbdSimulation.iterations}步 ({pbdSimulation.solveTimeMs}ms)</span>
-          </div>
-        )}
-      </div>
+          {currentRoundObj && (
+            <div className="text-xs font-mono text-[#2E4A8F] font-medium tabular-nums truncate">
+              {currentRoundObj.cnText}
+            </div>
+          )}
+          {followAlongFocus && currentRoundObj && (
+            <div
+              className="mt-1 pt-1 border-t border-[#ECECE6] flex flex-wrap items-center gap-x-2 text-[11px] text-[#3F3F46]"
+              data-testid="viewport-follow-hud"
+            >
+              <span className="font-semibold text-[#2E4A8F]">跟钩定位</span>
+              <span className="font-mono tabular-nums">
+                已完成 {followAlongFocus.completedCountInActiveRound}/{currentRoundObj.stitchCount} 针
+              </span>
+              <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+              <span className="text-[#2E4A8F]">蓝环当前针</span>
+              {followAlongFocus.parentStitchIds.length > 0 && (
+                <span className="text-[#2F7A5E]">绿环父针位</span>
+              )}
+            </div>
+          )}
+          {viewMode === 'topology3d' && (
+            <div
+              className="mt-1 pt-1 border-t border-[#ECECE6] flex flex-wrap items-center gap-x-2 text-[11px] text-[#3F3F46]"
+              data-testid="topology-3d-legend"
+            >
+              <span className="font-semibold text-[#2E4A8F]">3D 立体拓扑</span>
+              <span>点击节点定位</span>
+              <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+              <span className="text-[#2E4A8F]">四边 Quad</span>
+              <span className="text-[#3E6B5C]">五边加针</span>
+              <span className="text-[#B86B22]">三角减针</span>
+            </div>
+          )}
+          {physicsRelaxed && pbdSimulation && (
+            <div
+              className="mt-1 pt-1 border-t border-[#ECECE6] flex flex-wrap items-center gap-x-2 text-[11px] font-mono tabular-nums text-[#3F3F46]"
+              data-testid="pbd-error-readout"
+            >
+              <span className="font-semibold text-[#3E6B5C]">
+                {pbdSimulation.mode === 'free' ? 'XPBD 自由物理成型' : 'XPBD 形态松弛'}
+              </span>
+              {pbdSimulation.mode === 'free' ? (
+                <>
+                  <span>应变 {pbdSimulation.meanStrainPct ?? 0}%</span>
+                  <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+                  <span>起伏 {pbdSimulation.outOfPlaneAmplitudeMm ?? 0}mm</span>
+                  <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+                  <span>防穿模 {pbdSimulation.collisionResolvedCount ?? 0}次</span>
+                </>
+              ) : (
+                <>
+                  <span>位移 {pbdSimulation.meanErrorMm}mm</span>
+                  <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+                  <span>应变 {pbdSimulation.meanStrainPct ?? 0}%</span>
+                  <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+                  <span>防穿模 {pbdSimulation.collisionResolvedCount ?? 0}次</span>
+                </>
+              )}
+              <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+              <span>{pbdSimulation.solveTimeMs}ms</span>
+            </div>
+          )}
+        </div>
+      )}
 
-      {/* Sleek 1-Row Default Bottom Control Dock + Collapsible Display Settings Tray */}
+      {compact ? (
+        <button
+          type="button"
+          onClick={() => sceneControllerRef.current?.setCameraPreset('iso')}
+          title="重置视角"
+          aria-label="重置视角"
+          className="absolute top-2.5 right-2.5 z-10 p-1.5 rounded-lg bg-[#FFFFFF]/95 border border-[#E2E2DC] text-[#52525B] hover:text-[#18181B] shadow-xs transition-colors"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+        </button>
+      ) : (
+      /* Sleek 1-Row Default Bottom Control Dock + Collapsible Display Settings Tray */
       <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 w-[min(96%,760px)] flex flex-col items-center gap-1.5">
         {settingsOpen && (
           <div
@@ -1538,6 +1650,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
           </button>
         </div>
       </div>
+      )}
     </div>
   );
 };

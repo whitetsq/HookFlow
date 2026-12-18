@@ -6,6 +6,7 @@ import type {
   CrochetReplayReport,
   CrochetRound,
   CrochetRoundProgram,
+  ExecutionTransition,
   FoundationMode,
   ProgramStitchSpec,
   ReplayBridge,
@@ -18,8 +19,8 @@ import type {
   TopologyEvent,
 } from './types';
 
-const VALID_HEIGHT_OPS = new Set<StitchHeightOp>(['slst', 'sc', 'hdc', 'dc']);
-const VALID_ANCHORS = new Set<StitchAnchor>(['both', 'BLO', 'FLO']);
+const VALID_HEIGHT_OPS = new Set<StitchHeightOp>(['slst', 'sc', 'hdc', 'dc', 'tr', 'ch']);
+const VALID_ANCHORS = new Set<StitchAnchor>(['both', 'BLO', 'FLO', 'FP', 'BP']);
 const MIN_BRIDGE_CHAINS = 1;
 const MAX_BRIDGE_CHAINS = 12;
 
@@ -115,6 +116,12 @@ export function compileCrochetProgram(pattern: CrochetPatternResult): CrochetPro
     }
   }
 
+  // Index explicit M3.4 execution yarn transitions by target roundNumber
+  const transitionByBeforeRound = new Map<number, ExecutionTransition>();
+  for (const tr of pattern.executionPlan?.transitions ?? []) {
+    transitionByBeforeRound.set(tr.beforeRound, tr);
+  }
+
   const startedBranches = new Set<number>();
   const lastRoundByBranch = new Map<number, CrochetRound>();
   const roundPrograms: CrochetRoundProgram[] = [];
@@ -127,6 +134,21 @@ export function compileCrochetProgram(pattern: CrochetPatternResult): CrochetPro
     startedBranches.add(branchId);
 
     const instructions: CrochetProgramInstruction[] = [];
+    const execTransition = transitionByBeforeRound.get(rd.roundNumber);
+    if (execTransition) {
+      instructions.push({
+        op: 'yarn_transition',
+        transitionKind: execTransition.kind,
+        fromBranchId: execTransition.fromBranchId,
+        toBranchId: execTransition.toBranchId,
+        requiresYarnCut: execTransition.requiresYarnCut,
+        holdsLiveLoops: execTransition.holdsLiveLoops,
+        heldLiveLoopsCount: execTransition.heldLiveLoopsCount,
+        requiresReattach: execTransition.requiresReattach,
+        reattachParentRound: execTransition.reattachParentRound,
+        reattachParentStitchIndex: execTransition.reattachParentStitchIndex,
+      });
+    }
     const isSeedRound =
       rd.prevStitchCount === 0 && rd.stitches.every((s) => s.parentIds.length === 0);
 
@@ -377,6 +399,9 @@ export function verifyProgramSelfValidity(program: CrochetProgram): SelfValidity
     { branchId: number; slotCount: number; claimedByChild: Map<number, number> }
   >();
   const roundBranchMap = new Map<number, number>();
+  const fastenedOffBranches = new Set<number>();
+  const heldLiveBranches = new Map<number, number>();
+  let prevActiveBranchId: number | null = null;
 
   let nextVirtualLoopId = 0;
   let totalParentConsumed = 0;
@@ -392,6 +417,7 @@ export function verifyProgramSelfValidity(program: CrochetProgram): SelfValidity
 
     state.activeBranchId = rp.branchId;
 
+    const transInsts = rp.instructions.filter((i) => i.op === 'yarn_transition');
     const seedInsts = rp.instructions.filter(
       (i) => i.op === 'magic_ring' || i.op === 'open_chain_ring',
     );
@@ -401,6 +427,9 @@ export function verifyProgramSelfValidity(program: CrochetProgram): SelfValidity
       (i) => i.op === 'work_stitch' || i.op === 'work_inc' || i.op === 'work_dec',
     );
 
+    if (transInsts.length > 1) {
+      errors.push(`R${rp.roundNumber}: 同一圈不能包含多个纱线衔接指令`);
+    }
     if (seedInsts.length > 1) {
       errors.push(`R${rp.roundNumber}: 包含多个起针指令`);
     }
@@ -410,6 +439,78 @@ export function verifyProgramSelfValidity(program: CrochetProgram): SelfValidity
       (splitInsts.length > 0 && mergeInsts.length > 0)
     ) {
       errors.push(`R${rp.roundNumber}: 同一圈不能同时包含多个分叉/合流拓扑指令`);
+    }
+
+    // M3.4 Single-hook yarn carrier & segment continuity verification
+    if (fastenedOffBranches.has(rp.branchId)) {
+      errors.push(
+        `R${rp.roundNumber}: 分支 B${rp.branchId} 已在前面收口断线，不能再次交替恢复编织`,
+      );
+    }
+
+    if (prevActiveBranchId !== null) {
+      const isCrossBranch = rp.branchId !== prevActiveBranchId;
+      if (transInsts.length === 1) {
+        const tr = transInsts[0];
+        if (tr.fromBranchId !== prevActiveBranchId) {
+          errors.push(
+            `R${rp.roundNumber}: 纱线衔接来源分支不匹配（上一圈在 B${prevActiveBranchId}，指令声明 B${tr.fromBranchId}）`,
+          );
+        }
+        if (tr.toBranchId !== rp.branchId) {
+          errors.push(
+            `R${rp.roundNumber}: 纱线衔接目标分支不匹配（本圈在 B${rp.branchId}，指令声明 B${tr.toBranchId}）`,
+          );
+        }
+        if (tr.requiresYarnCut) {
+          if (tr.holdsLiveLoops) {
+            const actualLiveLen = state.liveLoops.get(tr.fromBranchId)?.length ?? 0;
+            if (tr.heldLiveLoopsCount <= 0 || actualLiveLen !== tr.heldLiveLoopsCount) {
+              errors.push(
+                `R${rp.roundNumber}: 暂存活线圈计数不一致（声明 ${tr.heldLiveLoopsCount} 针，B${tr.fromBranchId} 实际活口 ${actualLiveLen} 针）`,
+              );
+            }
+            heldLiveBranches.set(tr.fromBranchId, tr.heldLiveLoopsCount);
+          } else {
+            fastenedOffBranches.add(tr.fromBranchId);
+          }
+        } else if (isCrossBranch) {
+          const isDirectSplitChild =
+            splitInsts.length === 1 &&
+            splitInsts[0].bridgeRole === 'create' &&
+            splitInsts[0].parentBranchId === prevActiveBranchId;
+          const isDirectMergeTarget =
+            mergeInsts.length === 1 &&
+            mergeInsts[0].parentBranchIds.includes(prevActiveBranchId);
+          if (!isDirectSplitChild && !isDirectMergeTarget) {
+            errors.push(
+              `R${rp.roundNumber}: 从 B${prevActiveBranchId} 跨分支跳转至 B${rp.branchId} 缺少断线/接线声明`,
+            );
+          }
+        }
+        if (tr.requiresReattach && tr.reattachParentRound !== undefined) {
+          if (!state.loopsByRound.has(tr.reattachParentRound)) {
+            errors.push(
+              `R${rp.roundNumber}: 接线指令引用了尚未执行的父圈 R${tr.reattachParentRound}`,
+            );
+          }
+        }
+      } else if (isCrossBranch) {
+        const isDirectSplitChild =
+          splitInsts.length === 1 &&
+          splitInsts[0].bridgeRole === 'create' &&
+          splitInsts[0].parentBranchId === prevActiveBranchId;
+        const isDirectMergeTarget =
+          mergeInsts.length === 1 &&
+          mergeInsts[0].parentBranchIds.includes(prevActiveBranchId);
+        if (!isDirectSplitChild && !isDirectMergeTarget) {
+          errors.push(
+            `R${rp.roundNumber}: 从 B${prevActiveBranchId} 跨分支跳转至 B${rp.branchId} 缺少显式纱线断线/换段指令 (yarn_transition)`,
+          );
+        }
+      }
+    } else if (transInsts.length === 1) {
+      errors.push(`R${rp.roundNumber}: 首圈之前不应存在跨分支纱线衔接指令`);
     }
 
     const roundLoops: ReplayLoop[] = [];
@@ -621,6 +722,7 @@ export function verifyProgramSelfValidity(program: CrochetProgram): SelfValidity
           availableByBranch.set(pBid, live);
           totalIncomingCount += live.length;
           state.liveLoops.delete(pBid);
+          heldLiveBranches.delete(pBid);
         }
 
         if (mg.mergedParentOrder && mg.mergedParentOrder.length > 0) {
@@ -773,6 +875,7 @@ export function verifyProgramSelfValidity(program: CrochetProgram): SelfValidity
     state.liveLoops.set(rp.branchId, roundLoops);
     state.loopsByRound.set(rp.roundNumber, roundLoops);
     roundBranchMap.set(rp.roundNumber, rp.branchId);
+    prevActiveBranchId = rp.branchId;
     totalParentConsumed += consumed;
   }
 
@@ -961,6 +1064,39 @@ export function verifyProgramAgainstDesign(
     }
   }
 
+  // 5. M3.4 Execution plan & yarn_transition parity
+  if (design.executionPlan) {
+    if (!design.executionPlan.metrics.valid) {
+      errors.push(...design.executionPlan.metrics.errors.map((e) => `执行规划异常：${e}`));
+    }
+    const progTransByRound = new Map<
+      number,
+      Extract<CrochetProgramInstruction, { op: 'yarn_transition' }>
+    >();
+    for (const rp of program.rounds) {
+      for (const inst of rp.instructions) {
+        if (inst.op === 'yarn_transition') {
+          progTransByRound.set(rp.roundNumber, inst);
+        }
+      }
+    }
+    for (const tr of design.executionPlan.transitions) {
+      const pTr = progTransByRound.get(tr.beforeRound);
+      if (!pTr) {
+        errors.push(`设计执行规划在 R${tr.beforeRound} 前的纱线衔接 (${tr.kind}) 在程序中缺失`);
+      } else if (
+        pTr.transitionKind !== tr.kind ||
+        pTr.fromBranchId !== tr.fromBranchId ||
+        pTr.toBranchId !== tr.toBranchId ||
+        pTr.requiresYarnCut !== tr.requiresYarnCut
+      ) {
+        errors.push(
+          `R${tr.beforeRound}: 纱线衔接指令与执行规划不一致（程序 ${pTr.transitionKind}/cut=${pTr.requiresYarnCut} vs 规划 ${tr.kind}/cut=${tr.requiresYarnCut}）`,
+        );
+      }
+    }
+  }
+
   return {
     valid: errors.length === 0,
     errors,
@@ -1016,22 +1152,22 @@ function splitTopLevelCommas(input: string): string[] {
 }
 
 function parseCnArm(raw: string, roundAnchor: StitchAnchor): ParsedArm | null {
-  const m = raw.trim().match(/^(SL|X|T|F)(?:\((BLO|FLO)\))?(?:\[(#[0-9a-fA-F]{6})\])?$/);
+  const m = raw.trim().match(/^(SL|X|T|F|E)(?:\((BLO|FLO|FP|BP)\))?(?:\[(#[0-9a-fA-F]{6})\])?$/);
   if (!m) return null;
   const sym = m[1];
   const heightOp: StitchHeightOp =
-    sym === 'SL' ? 'slst' : sym === 'T' ? 'hdc' : sym === 'F' ? 'dc' : 'sc';
+    sym === 'SL' ? 'slst' : sym === 'T' ? 'hdc' : sym === 'F' ? 'dc' : sym === 'E' ? 'tr' : 'sc';
   const anchor: StitchAnchor = (m[2] as StitchAnchor | undefined) ?? roundAnchor;
   const colorOverride = m[3] ? m[3].toLowerCase() : null;
   return { heightOp, anchor, colorOverride };
 }
 
 function parseUsArm(raw: string, roundAnchor: StitchAnchor): ParsedArm | null {
-  const m = raw.trim().match(/^(sl st|sc|hdc|dc)(?:\((BLO|FLO)\))?(?:\[(#[0-9a-fA-F]{6})\])?$/);
+  const m = raw.trim().match(/^(sl st|sc|hdc|dc|tr)(?:\((BLO|FLO|FP|BP)\))?(?:\[(#[0-9a-fA-F]{6})\])?$/);
   if (!m) return null;
   const sym = m[1];
   const heightOp: StitchHeightOp =
-    sym === 'sl st' ? 'slst' : sym === 'hdc' ? 'hdc' : sym === 'dc' ? 'dc' : 'sc';
+    sym === 'sl st' ? 'slst' : sym === 'hdc' ? 'hdc' : sym === 'dc' ? 'dc' : sym === 'tr' ? 'tr' : 'sc';
   const anchor: StitchAnchor = (m[2] as StitchAnchor | undefined) ?? roundAnchor;
   const colorOverride = m[3] ? m[3].toLowerCase() : null;
   return { heightOp, anchor, colorOverride };
@@ -1041,7 +1177,7 @@ function parseCnToken(raw: string, roundAnchor: StitchAnchor): ParsedOp[] | null
   const token = raw.trim();
   if (!token) return [];
 
-  // Compound increase: optional "<count>×" + "同针目(arm0, arm1)" (supports nested (BLO)/(FLO) and [#HEX])
+  // Compound increase: optional "<count>×" + "同针目(arm0, arm1)" (supports nested (BLO)/(FLO)/(FP)/(BP) and [#HEX])
   const cmpMatch = token.match(/^(?:(\d+)×)?同针目\((.+)\)$/);
   if (cmpMatch) {
     const repeat = cmpMatch[1] ? Number(cmpMatch[1]) : 1;
@@ -1055,9 +1191,9 @@ function parseCnToken(raw: string, roundAnchor: StitchAnchor): ParsedOp[] | null
     return out;
   }
 
-  // Standard CN op: optional "<count>" + optional "×" + symbol + optional (BLO|FLO) + optional [#HEX]
+  // Standard CN op: optional "<count>" + optional "×" + symbol + optional (BLO|FLO|FP|BP) + optional [#HEX]
   const m = token.match(
-    /^(?:(\d+)×?)?(SL-V|SL-A|SL|TV|FV|TA|FA|X|T|F|V|A)(?:\((BLO|FLO)\))?(?:\[(#[0-9a-fA-F]{6})\])?$/,
+    /^(?:(\d+)×?)?(SL-V|SL-A|SL|TV|FV|EV|TA|FA|EA|X|T|F|E|V|A)(?:\((BLO|FLO|FP|BP)\))?(?:\[(#[0-9a-fA-F]{6})\])?$/,
   );
   if (!m) return null;
   const repeat = m[1] ? Number(m[1]) : 1;
@@ -1070,14 +1206,17 @@ function parseCnToken(raw: string, roundAnchor: StitchAnchor): ParsedOp[] | null
   if (sym === 'X') { kind = 'sc'; heightOp = 'sc'; }
   else if (sym === 'T') { kind = 'sc'; heightOp = 'hdc'; }
   else if (sym === 'F') { kind = 'sc'; heightOp = 'dc'; }
+  else if (sym === 'E') { kind = 'sc'; heightOp = 'tr'; }
   else if (sym === 'SL') { kind = 'sc'; heightOp = 'slst'; }
   else if (sym === 'V') { kind = 'inc'; heightOp = 'sc'; }
   else if (sym === 'TV') { kind = 'inc'; heightOp = 'hdc'; }
   else if (sym === 'FV') { kind = 'inc'; heightOp = 'dc'; }
+  else if (sym === 'EV') { kind = 'inc'; heightOp = 'tr'; }
   else if (sym === 'SL-V') { kind = 'inc'; heightOp = 'slst'; }
   else if (sym === 'A') { kind = 'dec'; heightOp = 'sc'; }
   else if (sym === 'TA') { kind = 'dec'; heightOp = 'hdc'; }
   else if (sym === 'FA') { kind = 'dec'; heightOp = 'dc'; }
+  else if (sym === 'EA') { kind = 'dec'; heightOp = 'tr'; }
   else if (sym === 'SL-A') { kind = 'dec'; heightOp = 'slst'; }
 
   const arm: ParsedArm = { heightOp, anchor, colorOverride };
@@ -1091,7 +1230,7 @@ function parseUsToken(raw: string, roundAnchor: StitchAnchor): ParsedOp[] | null
   const token = raw.trim();
   if (!token) return [];
 
-  // Compound increase: optional "<count> " + "[arm0, arm1] in same st" (supports nested [#HEX] and (FLO))
+  // Compound increase: optional "<count> " + "[arm0, arm1] in same st" (supports nested [#HEX] and (FLO)/(FP)/(BP))
   const cmpMatch = token.match(/^(?:(\d+)\s+)?\[(.+)\]\s+in same st$/);
   if (cmpMatch) {
     const repeat = cmpMatch[1] ? Number(cmpMatch[1]) : 1;
@@ -1106,7 +1245,7 @@ function parseUsToken(raw: string, roundAnchor: StitchAnchor): ParsedOp[] | null
   }
 
   const m = token.match(
-    /^(?:(\d+)\s+)?(sl st inc|hdc inc|dc inc|sl st2tog|hdc2tog|dc2tog|sl st|hdc|dc|sc|inc|dec)(?:\((BLO|FLO)\))?(?:\[(#[0-9a-fA-F]{6})\])?$/,
+    /^(?:(\d+)\s+)?(sl st inc|hdc inc|dc inc|tr inc|sl st2tog|hdc2tog|dc2tog|tr2tog|sl st|hdc|dc|tr|sc|inc|dec)(?:\((BLO|FLO|FP|BP)\))?(?:\[(#[0-9a-fA-F]{6})\])?$/,
   );
   if (!m) return null;
   const repeat = m[1] ? Number(m[1]) : 1;
@@ -1119,14 +1258,17 @@ function parseUsToken(raw: string, roundAnchor: StitchAnchor): ParsedOp[] | null
   if (sym === 'sc') { kind = 'sc'; heightOp = 'sc'; }
   else if (sym === 'hdc') { kind = 'sc'; heightOp = 'hdc'; }
   else if (sym === 'dc') { kind = 'sc'; heightOp = 'dc'; }
+  else if (sym === 'tr') { kind = 'sc'; heightOp = 'tr'; }
   else if (sym === 'sl st') { kind = 'sc'; heightOp = 'slst'; }
   else if (sym === 'inc') { kind = 'inc'; heightOp = 'sc'; }
   else if (sym === 'hdc inc') { kind = 'inc'; heightOp = 'hdc'; }
   else if (sym === 'dc inc') { kind = 'inc'; heightOp = 'dc'; }
+  else if (sym === 'tr inc') { kind = 'inc'; heightOp = 'tr'; }
   else if (sym === 'sl st inc') { kind = 'inc'; heightOp = 'slst'; }
   else if (sym === 'dec') { kind = 'dec'; heightOp = 'sc'; }
   else if (sym === 'hdc2tog') { kind = 'dec'; heightOp = 'hdc'; }
   else if (sym === 'dc2tog') { kind = 'dec'; heightOp = 'dc'; }
+  else if (sym === 'tr2tog') { kind = 'dec'; heightOp = 'tr'; }
   else if (sym === 'sl st2tog') { kind = 'dec'; heightOp = 'slst'; }
 
   const arm: ParsedArm = { heightOp, anchor, colorOverride };
@@ -1424,6 +1566,51 @@ function compareParsedNotationToRoundProgram(
   }
 }
 
+function parseStitchIndexSequenceFromClause(text: string): number[] {
+  const result: number[] = [];
+  const tokenRe = /第\s*(\d+)\s*(?:[–-]\s*(\d+)\s*)?针/g;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(text)) !== null) {
+    const start = Number(m[1]);
+    const end = m[2] !== undefined ? Number(m[2]) : start;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end - start > 2000) {
+      return [];
+    }
+    for (let idx = start; idx <= end; idx++) {
+      result.push(idx);
+    }
+  }
+  return result;
+}
+
+function extractExactChainCounts(text: string): number[] {
+  const counts: number[] = [];
+  const re = /(?:^|[^\d])(\d+)\s*ch(?:\b|(?=[^a-zA-Z0-9]))/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    counts.push(Number(m[1]));
+  }
+  return counts;
+}
+
+function extractExactMergeBridgeCounts(text: string): number[] {
+  const counts: number[] = [];
+  const re = /(?:^|[^\d])(\d+)\s*(?:针引拔\/链桥|ch(?:\b|(?=[^a-zA-Z0-9])))/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    counts.push(Number(m[1]));
+  }
+  return counts;
+}
+
+function hasExactBranchToken(text: string, branchId: number): boolean {
+  return new RegExp(`(?:^|[^A-Za-z0-9])B${branchId}(?!\\d)`).test(text);
+}
+
+function hasExactRoundToken(text: string, roundNumber: number): boolean {
+  return new RegExp(`(?:^|[^A-Za-z0-9])R${roundNumber}(?!\\d)`).test(text);
+}
+
 function verifyMarkdownDocumentAgainstProgram(
   markdown: string,
   std: 'cn' | 'us',
@@ -1433,7 +1620,7 @@ function verifyMarkdownDocumentAgainstProgram(
 ): void {
   const stdLabel = std === 'cn' ? '导出Markdown-CN' : '导出Markdown-US';
   const roundLineMap = new Map<number, string>();
-  const eventNotes: string[] = [];
+  const parsedEventNotes: Array<{ roundNumber: number; text: string }> = [];
 
   for (const rawLine of markdown.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -1447,7 +1634,15 @@ function verifyMarkdownDocumentAgainstProgram(
         .trim();
       roundLineMap.set(rNum, cleaned);
     } else if (line.startsWith('> **结构节点')) {
-      eventNotes.push(line);
+      const noteMatch = line.match(/^>\s*\*\*结构节点（R(\d+)\s*前）\*\*：(.+)$/);
+      if (!noteMatch) {
+        errors.push(`${stdLabel}: 结构节点行格式不合法，无法解析圈号与说明（${line}）`);
+      } else {
+        parsedEventNotes.push({
+          roundNumber: Number(noteMatch[1]),
+          text: noteMatch[2].trim(),
+        });
+      }
     }
   }
 
@@ -1468,20 +1663,233 @@ function verifyMarkdownDocumentAgainstProgram(
     compareParsedNotationToRoundProgram(parsed, rp, replayedLoops, stdLabel, errors);
   }
 
-  // Verify split & merge bridge chain mentions in exported Markdown structural notes
-  for (const br of state.bridges.values()) {
-    if (br.kind === 'split') {
-      const matched = eventNotes.some((n) => n.includes(`${br.chainCount}ch`));
-      if (!matched) {
-        errors.push(`${stdLabel}: 结构节点说明中缺少与程序一致的 ${br.chainCount}ch 分叉链桥指令`);
+  // Build expected structural split & merge events strictly from program instructions
+  interface ExpectedSplit {
+    bridgeId: string;
+    triggerRound: number;
+    parentRoundNumber: number;
+    bridgeChains: number;
+    children: Array<{
+      childBranchId: number;
+      bridgeRole: 'create' | 'consume_back';
+      parentStitchIndices: number[];
+    }>;
+  }
+  interface ExpectedMerge {
+    bridgeId: string;
+    triggerRound: number;
+    targetBranchId: number;
+    parentBranchIds: number[];
+    parentRoundNumbers: number[];
+    bridgeChains: number;
+  }
+
+  const splitByBridge = new Map<string, ExpectedSplit>();
+  const expectedMerges: ExpectedMerge[] = [];
+
+  for (const rp of program.rounds) {
+    for (const inst of rp.instructions) {
+      if (inst.op === 'split_branch') {
+        const existing = splitByBridge.get(inst.bridgeId);
+        const childEntry = {
+          childBranchId: inst.childBranchId,
+          bridgeRole: inst.bridgeRole,
+          parentStitchIndices: [...inst.parentStitchIndices],
+        };
+        if (existing) {
+          existing.triggerRound = Math.min(existing.triggerRound, rp.roundNumber);
+          existing.children.push(childEntry);
+        } else {
+          splitByBridge.set(inst.bridgeId, {
+            bridgeId: inst.bridgeId,
+            triggerRound: rp.roundNumber,
+            parentRoundNumber: inst.parentRoundNumber,
+            bridgeChains: inst.bridgeChains,
+            children: [childEntry],
+          });
+        }
+      } else if (inst.op === 'merge_branches') {
+        expectedMerges.push({
+          bridgeId: inst.bridgeId,
+          triggerRound: rp.roundNumber,
+          targetBranchId: inst.targetBranchId,
+          parentBranchIds: [...inst.parentBranchIds],
+          parentRoundNumbers: [...inst.parentRoundNumbers],
+          bridgeChains: inst.bridgeChains,
+        });
       }
-    } else if (br.kind === 'merge') {
-      const matched = eventNotes.some(
-        (n) => n.includes(`${br.chainCount} 针引拔/链桥`) || n.includes(`${br.chainCount}ch`),
+    }
+  }
+
+  const matchedNoteIndices = new Set<number>();
+
+  // Strict Split structural-note verification
+  for (const expSplit of splitByBridge.values()) {
+    const candidates = parsedEventNotes
+      .map((note, idx) => ({ note, idx }))
+      .filter(({ note }) => note.roundNumber === expSplit.triggerRound && note.text.includes('承接'));
+
+    if (candidates.length === 0) {
+      errors.push(
+        `${stdLabel}: 缺少 R${expSplit.triggerRound} 前的分叉结构节点说明（桥 ${expSplit.bridgeId}，须明确父针集合、分支编号与 ${expSplit.bridgeChains}ch 链桥）`,
       );
-      if (!matched) {
-        errors.push(`${stdLabel}: 结构节点说明中缺少与程序一致的 ${br.chainCount} 针合流链桥指令`);
+      continue;
+    }
+    if (candidates.length > 1) {
+      errors.push(`${stdLabel}: R${expSplit.triggerRound} 前存在重复的分叉结构节点说明`);
+    }
+
+    const { note, idx } = candidates[0];
+    matchedNoteIndices.add(idx);
+
+    if (!hasExactRoundToken(note.text, expSplit.parentRoundNumber)) {
+      errors.push(
+        `${stdLabel}: R${expSplit.triggerRound} 分叉说明缺少父圈标识 R${expSplit.parentRoundNumber}`,
+      );
+    }
+
+    // Check every chain count in the split note strictly equals expected bridgeChains
+    const allSplitChCounts = extractExactChainCounts(note.text);
+    if (allSplitChCounts.length === 0) {
+      errors.push(
+        `${stdLabel}: R${expSplit.triggerRound} 分叉说明缺少 ${expSplit.bridgeChains}ch 链桥数量`,
+      );
+    } else if (allSplitChCounts.some((c) => c !== expSplit.bridgeChains)) {
+      errors.push(
+        `${stdLabel}: R${expSplit.triggerRound} 分叉说明链桥针数 (${allSplitChCounts.join(',')}ch) 与程序 (${expSplit.bridgeChains}ch) 不一致`,
+      );
+    }
+
+    const clauses = note.text.split(/[；;]/).map((c) => c.trim()).filter(Boolean);
+
+    for (const child of expSplit.children) {
+      const clause = clauses.find((c) => hasExactBranchToken(c, child.childBranchId));
+      if (!clause) {
+        errors.push(
+          `${stdLabel}: R${expSplit.triggerRound} 分叉说明缺少子分支 B${child.childBranchId} 的分配条款`,
+        );
+        continue;
       }
+
+      // Verify exact chain bridge count inside this child's clause
+      const clauseCh = extractExactChainCounts(clause);
+      if (clauseCh.length === 0 || clauseCh.some((c) => c !== expSplit.bridgeChains)) {
+        errors.push(
+          `${stdLabel}: R${expSplit.triggerRound} 分支 B${child.childBranchId} 条款链桥数 (${clauseCh.join(',') || '缺失'}ch) 与程序 (${expSplit.bridgeChains}ch) 不一致`,
+        );
+      }
+
+      // Verify exact parent round and exact ordered parent stitch sequence inside "承接 R{p} ..."
+      const inheritMatch = clause.match(/承接\s*R(\d+)\s+([^+，,。]+?)(?=（(?:跨圈首尾，)?共\s*\d+\s*针）|\s*\+|\s*，|$)/);
+      if (!inheritMatch) {
+        errors.push(
+          `${stdLabel}: R${expSplit.triggerRound} 分支 B${child.childBranchId} 缺少合法的父针范围声明（承接 R${expSplit.parentRoundNumber} 第...针）`,
+        );
+        continue;
+      }
+      const parsedParentRound = Number(inheritMatch[1]);
+      if (parsedParentRound !== expSplit.parentRoundNumber) {
+        errors.push(
+          `${stdLabel}: R${expSplit.triggerRound} 分支 B${child.childBranchId} 承接父圈 R${parsedParentRound} 与程序 R${expSplit.parentRoundNumber} 不一致`,
+        );
+      }
+      const parsedSeq = parseStitchIndexSequenceFromClause(inheritMatch[2]);
+      const seqMatches =
+        parsedSeq.length === child.parentStitchIndices.length &&
+        parsedSeq.every((v, k) => v === child.parentStitchIndices[k]);
+      if (!seqMatches) {
+        errors.push(
+          `${stdLabel}: R${expSplit.triggerRound} 分支 B${child.childBranchId} 父针集合 [${parsedSeq.join(',')}] 与程序真实父针 [${child.parentStitchIndices.join(',')}] 不一致`,
+        );
+      }
+
+      // Verify exact re-attach stitch index for secondary (consume_back) branches
+      if (child.bridgeRole === 'consume_back') {
+        const reattachMatch = clause.match(/于\s*R(\d+)\s*第\s*(\d+)\s*针处重新接线/);
+        const expectedStart = child.parentStitchIndices[0];
+        if (!reattachMatch) {
+          errors.push(
+            `${stdLabel}: R${expSplit.triggerRound} 分支 B${child.childBranchId} 缺少重新接线针位说明（应为 R${expSplit.parentRoundNumber} 第 ${expectedStart} 针）`,
+          );
+        } else {
+          const rRound = Number(reattachMatch[1]);
+          const rStitch = Number(reattachMatch[2]);
+          if (rRound !== expSplit.parentRoundNumber || rStitch !== expectedStart) {
+            errors.push(
+              `${stdLabel}: R${expSplit.triggerRound} 分支 B${child.childBranchId} 重新接线位置 R${rRound} 第 ${rStitch} 针 与程序 R${expSplit.parentRoundNumber} 第 ${expectedStart} 针 不一致`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // Strict Merge structural-note verification
+  for (const expMerge of expectedMerges) {
+    const candidates = parsedEventNotes
+      .map((note, idx) => ({ note, idx }))
+      .filter(
+        ({ note }) =>
+          note.roundNumber === expMerge.triggerRound &&
+          (note.text.includes('合并为') || note.text.includes('桥接')),
+      );
+
+    if (candidates.length === 0) {
+      errors.push(
+        `${stdLabel}: 缺少 R${expMerge.triggerRound} 前的合流结构节点说明（桥 ${expMerge.bridgeId}）`,
+      );
+      continue;
+    }
+    if (candidates.length > 1) {
+      errors.push(`${stdLabel}: R${expMerge.triggerRound} 前存在重复的合流结构节点说明`);
+    }
+
+    const { note, idx } = candidates[0];
+    matchedNoteIndices.add(idx);
+
+    if (!hasExactBranchToken(note.text, expMerge.targetBranchId)) {
+      errors.push(
+        `${stdLabel}: R${expMerge.triggerRound} 合流说明缺少目标分支 B${expMerge.targetBranchId}`,
+      );
+    }
+    if (!hasExactRoundToken(note.text, expMerge.triggerRound)) {
+      errors.push(
+        `${stdLabel}: R${expMerge.triggerRound} 合流说明缺少目标圈号 R${expMerge.triggerRound}`,
+      );
+    }
+    for (let i = 0; i < expMerge.parentBranchIds.length; i++) {
+      const pBid = expMerge.parentBranchIds[i];
+      const pRound = expMerge.parentRoundNumbers[i];
+      if (!hasExactBranchToken(note.text, pBid)) {
+        errors.push(
+          `${stdLabel}: R${expMerge.triggerRound} 合流说明缺少来源分支 B${pBid}`,
+        );
+      }
+      if (pRound > 0 && !hasExactRoundToken(note.text, pRound)) {
+        errors.push(
+          `${stdLabel}: R${expMerge.triggerRound} 合流说明缺少来源圈号 R${pRound}`,
+        );
+      }
+    }
+
+    const mergeBridgeCounts = extractExactMergeBridgeCounts(note.text);
+    if (mergeBridgeCounts.length === 0) {
+      errors.push(
+        `${stdLabel}: R${expMerge.triggerRound} 合流说明缺少 ${expMerge.bridgeChains} 针引拔/链桥指令`,
+      );
+    } else if (mergeBridgeCounts.some((c) => c !== expMerge.bridgeChains)) {
+      errors.push(
+        `${stdLabel}: R${expMerge.triggerRound} 合流说明桥接针数 (${mergeBridgeCounts.join(',')}) 与程序 (${expMerge.bridgeChains}) 不一致`,
+      );
+    }
+  }
+
+  // Reject any unmatched/spurious structural notes (catches stripped/malformed or duplicate notes)
+  for (let i = 0; i < parsedEventNotes.length; i++) {
+    if (!matchedNoteIndices.has(i)) {
+      errors.push(
+        `${stdLabel}: 存在未对应任何程序分叉/合流指令或格式不完整的结构节点说明（R${parsedEventNotes[i].roundNumber} 前）`,
+      );
     }
   }
 }

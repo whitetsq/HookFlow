@@ -34,6 +34,8 @@ export interface HookFlowProjectSnapshot {
   anchorOverrides: Record<number, StitchAnchor>;
   /** M3.3 Optional round-by-round follow-along craft progress */
   followAlongProgress?: FollowAlongProgress;
+  /** M4.1 Optional AmiGo Heat Method + Multi-Candidate Seed Optimization toggle for 3D meshes */
+  useHeatAutoSeed?: boolean;
 }
 
 export interface HookFlowProjectFile {
@@ -45,8 +47,8 @@ export interface HookFlowProjectFile {
 
 export const AUTOSAVE_STORAGE_KEY = 'hookflow_autosave_project_v1';
 
-const VALID_HEIGHT_OPS = new Set<StitchHeightOp>(['slst', 'sc', 'hdc', 'dc']);
-const VALID_ANCHORS = new Set<StitchAnchor>(['both', 'BLO', 'FLO']);
+const VALID_HEIGHT_OPS = new Set<StitchHeightOp>(['slst', 'sc', 'hdc', 'dc', 'tr']);
+const VALID_ANCHORS = new Set<StitchAnchor>(['both', 'BLO', 'FLO', 'FP', 'BP']);
 
 /**
  * Serialize a parsed mesh summary into a self-contained ProjectGeometrySource
@@ -251,16 +253,35 @@ function sanitizeCarrierOverrides(raw: unknown): Record<number, string> {
 function sanitizeRawFollowAlongProgress(raw: unknown): FollowAlongProgress | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const obj = raw as Record<string, unknown>;
+  const rawWork =
+    obj.workCursor && typeof obj.workCursor === 'object'
+      ? (obj.workCursor as Record<string, unknown>)
+      : null;
+
+  const rawRoundVal = rawWork?.roundNumber ?? obj.currentRound;
   const currentRound =
-    typeof obj.currentRound === 'number' && Number.isFinite(obj.currentRound) && obj.currentRound >= 1
-      ? Math.round(obj.currentRound)
+    typeof rawRoundVal === 'number' && Number.isFinite(rawRoundVal) && rawRoundVal >= 1
+      ? Math.round(rawRoundVal)
       : 1;
+  const rawStVal = rawWork?.completedStitchesInRound ?? obj.completedStitchesInRound;
   const completedStitchesInRound =
-    typeof obj.completedStitchesInRound === 'number' &&
-    Number.isFinite(obj.completedStitchesInRound) &&
-    obj.completedStitchesInRound >= 0
-      ? Math.round(obj.completedStitchesInRound)
+    typeof rawStVal === 'number' && Number.isFinite(rawStVal) && rawStVal >= 0
+      ? Math.round(rawStVal)
       : 0;
+
+  let viewCursor: { roundNumber: number; stitchIndex?: number } | null = null;
+  if (obj.viewCursor && typeof obj.viewCursor === 'object') {
+    const vc = obj.viewCursor as Record<string, unknown>;
+    if (typeof vc.roundNumber === 'number' && Number.isFinite(vc.roundNumber) && vc.roundNumber >= 1) {
+      viewCursor = {
+        roundNumber: Math.round(vc.roundNumber),
+        ...(typeof vc.stitchIndex === 'number' && Number.isFinite(vc.stitchIndex) && vc.stitchIndex >= 0
+          ? { stitchIndex: Math.round(vc.stitchIndex) }
+          : {}),
+      };
+    }
+  }
+
   const sanitizeIntList = (list: unknown): number[] => {
     if (!Array.isArray(list)) return [];
     const set = new Set<number>();
@@ -269,13 +290,49 @@ function sanitizeRawFollowAlongProgress(raw: unknown): FollowAlongProgress | und
     }
     return Array.from(set).sort((a, b) => a - b);
   };
-  return {
+
+  const sanitizeStringList = (list: unknown): string[] => {
+    if (!Array.isArray(list)) return [];
+    const set = new Set<string>();
+    for (const v of list) {
+      if (typeof v === 'string' && v.trim().length > 0) set.add(v.trim());
+    }
+    return Array.from(set).sort();
+  };
+
+  const roundFingerprints = Array.isArray(obj.roundFingerprints)
+    ? obj.roundFingerprints.filter((v): v is string => typeof v === 'string')
+    : undefined;
+
+  const out: FollowAlongProgress = {
     currentRound,
     completedStitchesInRound,
     completedRounds: sanitizeIntList(obj.completedRounds),
     acknowledgedEvents: sanitizeIntList(obj.acknowledgedEvents),
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
   };
+  if (rawWork) {
+    out.workCursor = {
+      roundNumber: currentRound,
+      completedStitchesInRound,
+    };
+  }
+  if (obj.viewCursor !== undefined) {
+    out.viewCursor = viewCursor;
+  }
+  if (Array.isArray(obj.acknowledgedEventIds)) {
+    out.acknowledgedEventIds = sanitizeStringList(obj.acknowledgedEventIds);
+  }
+  if (Array.isArray(obj.skippedEventIds)) {
+    out.skippedEventIds = sanitizeStringList(obj.skippedEventIds);
+  }
+  if (typeof obj.designFingerprint === 'string' && obj.designFingerprint.length > 0) {
+    out.designFingerprint = obj.designFingerprint;
+  }
+  if (roundFingerprints && roundFingerprints.length > 0) {
+    out.roundFingerprints = roundFingerprints;
+  }
+  return out;
 }
 
 export function serializeProjectFile(state: HookFlowProjectSnapshot): string {
@@ -346,6 +403,7 @@ export function parseProjectFile(rawJson: string): HookFlowProjectSnapshot {
     stitchOverrides: sanitizeStitchOverrides(st.stitchOverrides),
     anchorOverrides: sanitizeAnchorOverrides(st.anchorOverrides),
     followAlongProgress: sanitizeRawFollowAlongProgress(st.followAlongProgress),
+    useHeatAutoSeed: Boolean(st.useHeatAutoSeed),
   };
 }
 

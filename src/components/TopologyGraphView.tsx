@@ -45,9 +45,11 @@ const HEIGHT_OP_OPTIONS: Array<{ op: StitchHeightOp; cn: string; us: string }> =
 ];
 
 const ANCHOR_OPTIONS: Array<{ value: StitchAnchor; label: string }> = [
-  { value: 'both', label: '常规全针' },
-  { value: 'BLO', label: 'BLO 后半针' },
-  { value: 'FLO', label: 'FLO 外半针' },
+  { value: 'both', label: '常规' },
+  { value: 'BLO', label: 'BLO' },
+  { value: 'FLO', label: 'FLO' },
+  { value: 'FP', label: '外钩FP' },
+  { value: 'BP', label: '内钩BP' },
 ];
 
 export const TopologyGraphView: React.FC<TopologyGraphViewProps> = ({
@@ -201,6 +203,42 @@ export const TopologyGraphView: React.FC<TopologyGraphViewProps> = ({
           四边 {csn.validation.quadCount} · 五边 {csn.validation.pentagonCount} · 三角 {csn.validation.triangleCount} · 活口 {csn.validation.openLoopCount}
         </div>
       </div>
+
+      {/* M4.1 AmiGo Cotangent Heat-Method Candidate Seed Evaluation Readout */}
+      {pattern.geodesicOptimization && (() => {
+        const opt = pattern.geodesicOptimization;
+        const sel = opt.candidates.find((c) => c.id === opt.selectedCandidateId) ?? opt.candidates[0];
+        const base = opt.candidates[0];
+        return (
+          <div
+            className="rounded-lg border border-[#D8E0EE] bg-[#F5F7FA] px-2.5 py-2 text-[11px] flex flex-col gap-1"
+            data-testid="topology-heat-opt-card"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#1F3A73]">
+                AmiGo 余切热传导起针寻优
+              </span>
+              <span className="font-mono text-[#52648A] tabular-nums">
+                {opt.candidates.length} 候选 · {opt.solveTimeMs}ms
+              </span>
+            </div>
+            {sel && (
+              <div className="text-[#3F4D6B] leading-snug">
+                选中「{sel.label}」：分叉 {sel.splitCount + sel.mergeCount} 处 · 能量{' '}
+                <span className="font-mono font-semibold tabular-nums">
+                  {sel.totalScore.toFixed(1)}
+                </span>
+                {base && base.id !== sel.id && (
+                  <span>
+                    （对比基准「{base.label}」分叉 {base.splitCount + base.mergeCount} 处 / 能量{' '}
+                    {base.totalScore.toFixed(1)}）
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Layer Toggles & Sliding Window Readout */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">

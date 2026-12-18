@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download } from 'lucide-react';
 import { ExportModal } from './components/ExportModal';
 import { ImageToCrochetStudio } from './components/ImageToCrochetStudio';
+import { PatternDslStudio } from './components/PatternDslStudio';
 import { ResearchAtlasView } from './components/ResearchAtlasView';
 import { Studio3DWorkspace } from './components/Studio3DWorkspace';
+import { compileCrochetDsl, DSL_TEMPLATES } from './core/crochetDslCompiler';
 import {
   applyAnchorOverride,
   applyHeightOpOverride,
@@ -13,7 +15,13 @@ import {
   migrateOverridesByLocator,
   profileToCrossSections,
 } from './core/crochetEngine';
-import { createInitialFollowAlongProgress } from './core/followAlongEngine';
+import {
+  bindProgressToPattern,
+  computeDesignFingerprint,
+  createInitialFollowAlongProgress,
+  evaluateFollowAlongCompatibility,
+  hasActiveFollowAlongWork,
+} from './core/followAlongEngine';
 import { compileMeshGeodesicReeb } from './core/geodesicReebEngine';
 import { analyzeMeshForCrochet, parseObjTriangles, parseStlTriangles } from './core/meshParser';
 import { relaxCrochetPatternPBD } from './core/pbdPhysics';
@@ -44,7 +52,7 @@ import type {
   YarnGauge,
 } from './core/types';
 
-type ActiveTab = 'studio3d' | 'image' | 'research';
+type ActiveTab = 'studio3d' | 'dsl' | 'image' | 'research';
 
 function buildBenchmarkMeshSummary(benchmarkId: string): ParsedMeshSummary | null {
   const bm = BENCHMARK_MESHES.find((b) => b.id === benchmarkId);
@@ -86,6 +94,7 @@ function getDefaultSnapshot(): HookFlowProjectSnapshot {
     stitchOverrides: {},
     anchorOverrides: {},
     followAlongProgress: createInitialFollowAlongProgress(),
+    useHeatAutoSeed: false,
   };
 }
 
@@ -116,6 +125,21 @@ function cloneSnapshot(s: HookFlowProjectSnapshot): HookFlowProjectSnapshot {
           ...s.followAlongProgress,
           completedRounds: [...s.followAlongProgress.completedRounds],
           acknowledgedEvents: [...s.followAlongProgress.acknowledgedEvents],
+          workCursor: s.followAlongProgress.workCursor
+            ? { ...s.followAlongProgress.workCursor }
+            : undefined,
+          viewCursor: s.followAlongProgress.viewCursor
+            ? { ...s.followAlongProgress.viewCursor }
+            : s.followAlongProgress.viewCursor,
+          acknowledgedEventIds: s.followAlongProgress.acknowledgedEventIds
+            ? [...s.followAlongProgress.acknowledgedEventIds]
+            : undefined,
+          skippedEventIds: s.followAlongProgress.skippedEventIds
+            ? [...s.followAlongProgress.skippedEventIds]
+            : undefined,
+          roundFingerprints: s.followAlongProgress.roundFingerprints
+            ? [...s.followAlongProgress.roundFingerprints]
+            : undefined,
         }
       : undefined,
   };
@@ -168,6 +192,12 @@ export default function App() {
     BUILTIN_TAPESTRY_MOTIFS[0].pattern,
   );
 
+  // M4.0 CrochetPARADE-grade Pattern DSL Studio state
+  const [dslTemplateId, setDslTemplateId] = useState<string | null>(DSL_TEMPLATES[0].id);
+  const [dslSource, setDslSource] = useState<string>(DSL_TEMPLATES[0].source);
+  const [dslBending, setDslBending] = useState<number>(0.34);
+  const [dslSelfCollision, setDslSelfCollision] = useState<boolean>(true);
+
   // Core 3D crochet pattern state
   const [sourceKind, setSourceKind] = useState<'preset' | 'mesh' | 'ai'>(
     initialBootstrap.snap.sourceKind,
@@ -214,10 +244,17 @@ export default function App() {
   const [selectedBenchmarkId, setSelectedBenchmarkId] = useState<string | null>(
     initialBootstrap.snap.selectedBenchmarkId,
   );
+  const [useHeatAutoSeed, setUseHeatAutoSeed] = useState<boolean>(
+    Boolean(initialBootstrap.snap.useHeatAutoSeed),
+  );
 
   // Undo / Redo history & user notices
   const [undoStack, setUndoStack] = useState<HookFlowProjectSnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<HookFlowProjectSnapshot[]>([]);
+  const [preConflictSnapshot, setPreConflictSnapshot] = useState<HookFlowProjectSnapshot | null>(
+    null,
+  );
+  const lastCompatibleSnapshotRef = useRef<HookFlowProjectSnapshot | null>(null);
   const [workspaceNotice, setWorkspaceNotice] = useState<{
     kind: 'info' | 'warning' | 'error';
     text: string;
@@ -261,6 +298,7 @@ export default function App() {
       stitchOverrides,
       anchorOverrides,
       followAlongProgress,
+      useHeatAutoSeed,
     }),
     [
       sourceKind,
@@ -282,6 +320,7 @@ export default function App() {
       stitchOverrides,
       anchorOverrides,
       followAlongProgress,
+      useHeatAutoSeed,
     ],
   );
 
@@ -331,6 +370,7 @@ export default function App() {
     setStitchOverrides(clean.stitchOverrides);
     setAnchorOverrides(clean.anchorOverrides ?? {});
     setFollowAlongProgress(clean.followAlongProgress ?? createInitialFollowAlongProgress());
+    setUseHeatAutoSeed(Boolean(clean.useHeatAutoSeed));
   }, []);
 
   const handleUndo = useCallback(() => {
@@ -419,6 +459,10 @@ export default function App() {
         stitchOverrides,
         roundJoinMode,
         anchorOverrides,
+        {
+          fieldSolver: useHeatAutoSeed ? 'heat_geodesic' : 'dijkstra_harmonic',
+          seedMode: useHeatAutoSeed ? 'amigo_auto' : 'axis_direction',
+        },
       );
       if (reebResult) return reebResult;
       return compileParsedMesh(
@@ -470,12 +514,64 @@ export default function App() {
     carrierOverrides,
     stitchOverrides,
     anchorOverrides,
+    useHeatAutoSeed,
   ]);
 
   const pbdSimulation = useMemo(
-    () => (physicsRelaxed ? relaxCrochetPatternPBD(pattern, 85) : null),
+    () => (physicsRelaxed ? relaxCrochetPatternPBD(pattern, 95, { mode: 'tethered' }) : null),
     [pattern, physicsRelaxed],
   );
+
+  const dslCompileResult = useMemo(
+    () =>
+      compileCrochetDsl(dslSource, gauge, {
+        mode: 'free',
+        bendingStiffness: dslBending,
+        enableSelfCollision: dslSelfCollision,
+      }),
+    [dslSource, gauge, dslBending, dslSelfCollision],
+  );
+
+  // P0-02: Bind follow-along progress to design fingerprint & preserve last compatible snapshot for recovery
+  const followAlongCompatibility = useMemo(
+    () => evaluateFollowAlongCompatibility(followAlongProgress, pattern),
+    [followAlongProgress, pattern],
+  );
+  const currentDesignFp = useMemo(
+    () => computeDesignFingerprint(pattern).designFingerprint,
+    [pattern],
+  );
+
+  useEffect(() => {
+    if (followAlongCompatibility.status === 'conflict') {
+      if (!preConflictSnapshot && lastCompatibleSnapshotRef.current) {
+        setPreConflictSnapshot(cloneSnapshot(lastCompatibleSnapshotRef.current));
+      }
+      return;
+    }
+
+    lastCompatibleSnapshotRef.current = cloneSnapshot(currentSnapshot);
+    if (preConflictSnapshot) {
+      setPreConflictSnapshot(null);
+    }
+
+    // Auto-stamp fingerprint when no work has started yet, or when adopting legacy progress without fingerprint
+    const needsStamp =
+      (!hasActiveFollowAlongWork(followAlongProgress) &&
+        followAlongProgress.designFingerprint !== currentDesignFp) ||
+      (hasActiveFollowAlongWork(followAlongProgress) && !followAlongProgress.designFingerprint);
+
+    if (needsStamp) {
+      setFollowAlongProgress((prev) => bindProgressToPattern(prev, pattern));
+    }
+  }, [
+    followAlongCompatibility.status,
+    currentDesignFp,
+    currentSnapshot,
+    followAlongProgress,
+    pattern,
+    preConflictSnapshot,
+  ]);
 
   const [activeRound, setActiveRound] = useState<number>(pattern.rounds.length);
   const clampedActiveRound = Math.max(1, Math.min(activeRound, pattern.rounds.length));
@@ -554,6 +650,7 @@ export default function App() {
     setOpenTop(bm.openTop);
     setSourceKind('mesh');
     setSelectedBenchmarkId(bm.id);
+    setUseHeatAutoSeed(Boolean(bm.defaultUseHeatAutoSeed));
     resetOverridesWithNotice('切换 3D 模型');
     setFollowAlongProgress(createInitialFollowAlongProgress());
     setActiveRound(999);
@@ -707,6 +804,47 @@ export default function App() {
     });
   };
 
+  const handleResetFollowAlongProgress = useCallback(() => {
+    setPreConflictSnapshot(null);
+    setFollowAlongProgress(createInitialFollowAlongProgress(pattern));
+  }, [pattern]);
+
+  const handleRestorePreConflictDesign = useCallback(() => {
+    const target = preConflictSnapshot ?? lastCompatibleSnapshotRef.current;
+    if (!target) return;
+    try {
+      applySnapshot(target);
+      setPreConflictSnapshot(null);
+      setWorkspaceNotice({
+        kind: 'info',
+        text: '已恢复修改前的设计并保留原有跟钩进度。',
+      });
+    } catch (err) {
+      setWorkspaceNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : '恢复旧设计失败。',
+      });
+    }
+  }, [preConflictSnapshot, applySnapshot]);
+
+  const handleExportPreConflictProject = useCallback(() => {
+    const target = preConflictSnapshot ?? lastCompatibleSnapshotRef.current ?? snapshotRef.current;
+    const content = serializeProjectFile(target);
+    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${target.customTitle || pattern.title}-旧进度备份.hookflow`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setWorkspaceNotice({
+      kind: 'info',
+      text: `已导出旧设计与跟钩进度副本「${target.customTitle || pattern.title}-旧进度备份.hookflow」。`,
+    });
+  }, [preConflictSnapshot, pattern.title]);
+
   const handleOpenProjectFile = async (file: File) => {
     try {
       const raw = await file.text();
@@ -761,6 +899,18 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('dsl')}
+              aria-current={activeTab === 'dsl' ? 'page' : undefined}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'dsl'
+                  ? 'border-[#2E4A8F] text-[#18181B]'
+                  : 'border-transparent text-[#646460] hover:text-[#18181B]'
+              }`}
+            >
+              图解写 3D
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('image')}
               aria-current={activeTab === 'image' ? 'page' : undefined}
               className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
@@ -806,7 +956,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('studio3d')}
-            className={`px-3 py-1.5 whitespace-nowrap ${
+            className={`px-2.5 py-1.5 whitespace-nowrap ${
               activeTab === 'studio3d' ? 'text-[#2E4A8F] font-semibold' : 'text-[#646460]'
             }`}
           >
@@ -814,8 +964,17 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('dsl')}
+            className={`px-2.5 py-1.5 whitespace-nowrap ${
+              activeTab === 'dsl' ? 'text-[#2E4A8F] font-semibold' : 'text-[#646460]'
+            }`}
+          >
+            图解写 3D
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('image')}
-            className={`px-3 py-1.5 whitespace-nowrap ${
+            className={`px-2.5 py-1.5 whitespace-nowrap ${
               activeTab === 'image' ? 'text-[#2E4A8F] font-semibold' : 'text-[#646460]'
             }`}
           >
@@ -824,7 +983,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('research')}
-            className={`px-3 py-1.5 whitespace-nowrap ${
+            className={`px-2.5 py-1.5 whitespace-nowrap ${
               activeTab === 'research' ? 'text-[#2E4A8F] font-semibold' : 'text-[#646460]'
             }`}
           >
@@ -902,6 +1061,13 @@ export default function App() {
             }}
             onLoadSampleObj={handleLoadSampleObj}
             meshError={meshError}
+            useHeatAutoSeed={useHeatAutoSeed}
+            onUseHeatAutoSeedChange={(enabled) => {
+              pushUndoSnapshot();
+              setUseHeatAutoSeed(enabled);
+              resetOverridesWithNotice('切换测地场求解方式');
+              setActiveRound(999);
+            }}
             gauge={gauge}
             onSelectGauge={(g) => {
               pushUndoSnapshot();
@@ -967,6 +1133,37 @@ export default function App() {
             onDismissNotice={() => setWorkspaceNotice(null)}
             followAlongProgress={followAlongProgress}
             onFollowAlongProgressChange={setFollowAlongProgress}
+            onResetFollowProgress={handleResetFollowAlongProgress}
+            onRestorePreConflictDesign={handleRestorePreConflictDesign}
+            onExportPreConflictProject={handleExportPreConflictProject}
+            canRestorePreConflictDesign={Boolean(preConflictSnapshot)}
+          />
+        )}
+
+        {activeTab === 'dsl' && (
+          <PatternDslStudio
+            source={dslSource}
+            onChangeSource={(next) => {
+              setDslSource(next);
+              setDslTemplateId(null);
+            }}
+            selectedTemplateId={dslTemplateId}
+            onSelectTemplate={(tplId) => {
+              const found = DSL_TEMPLATES.find((t) => t.id === tplId);
+              if (found) {
+                setDslTemplateId(found.id);
+                setDslSource(found.source);
+              }
+            }}
+            gauge={gauge}
+            onSelectGauge={setGauge}
+            bendingStiffness={dslBending}
+            onChangeBendingStiffness={setDslBending}
+            enableSelfCollision={dslSelfCollision}
+            onToggleSelfCollision={() => setDslSelfCollision((v) => !v)}
+            notation={notation}
+            onNotationChange={setNotation}
+            compileResult={dslCompileResult}
           />
         )}
 
@@ -987,8 +1184,13 @@ export default function App() {
       <ExportModal
         open={exportOpen}
         onClose={() => setExportOpen(false)}
-        activeWorkspace={activeTab === 'image' ? 'image' : 'studio3d'}
-        pattern={pattern}
+        activeWorkspace={activeTab === 'image' ? 'image' : activeTab === 'dsl' ? 'dsl' : 'studio3d'}
+        pattern={activeTab === 'dsl' && dslCompileResult.pattern ? dslCompileResult.pattern : pattern}
+        pbdSimulation={
+          activeTab === 'dsl' && dslCompileResult.physics
+            ? dslCompileResult.physics
+            : pbdSimulation
+        }
         tapestryPattern={tapestryPattern}
         notation={notation}
         onSaveProjectFile={handleSaveProjectFile}

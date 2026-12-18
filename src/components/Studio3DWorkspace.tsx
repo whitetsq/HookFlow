@@ -20,19 +20,25 @@ import {
 } from 'lucide-react';
 import { CircularSymbolChart } from './CircularSymbolChart';
 import { CrochetViewport3D, type ViewportRenderMode } from './CrochetViewport3D';
+import { FocusFollowAlongView } from './FocusFollowAlongView';
 import { FollowAlongPanel } from './FollowAlongPanel';
 import { SilhouetteEditor } from './SilhouetteEditor';
 import { TopologyGraphView } from './TopologyGraphView';
 import {
   computeFollowAlongMetrics,
-  jumpToFollowAlongPosition,
   sanitizeFollowAlongProgress,
+  setViewCursor,
 } from '../core/followAlongEngine';
 import { PRESET_MODELS, YARN_GAUGES } from '../core/presets';
 import { BENCHMARK_MESHES } from '../core/sampleMeshes';
+import {
+  analyzeRoundColorTransitions,
+  getRoundDominantYarnColor,
+} from '../core/yarnColorAnalysis';
 import type {
   CraftAuditIssue,
   CrochetPatternResult,
+  FollowAlongGranularity,
   FollowAlongProgress,
   GrowthDirection,
   NotationStandard,
@@ -61,6 +67,8 @@ interface Studio3DWorkspaceProps {
   onUploadMeshFile: (file: File) => void;
   onLoadSampleObj: () => void;
   meshError: string | null;
+  useHeatAutoSeed: boolean;
+  onUseHeatAutoSeedChange: (enabled: boolean) => void;
   gauge: YarnGauge;
   onSelectGauge: (gauge: YarnGauge) => void;
   heightCm: number;
@@ -104,6 +112,10 @@ interface Studio3DWorkspaceProps {
   onDismissNotice: () => void;
   followAlongProgress: FollowAlongProgress;
   onFollowAlongProgressChange: (next: FollowAlongProgress) => void;
+  onResetFollowProgress: () => void;
+  onRestorePreConflictDesign: () => void;
+  onExportPreConflictProject: () => void;
+  canRestorePreConflictDesign: boolean;
 }
 
 const MESH_YARN_COLORS = [
@@ -131,6 +143,8 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   onUploadMeshFile,
   onLoadSampleObj,
   meshError,
+  useHeatAutoSeed,
+  onUseHeatAutoSeedChange,
   gauge,
   onSelectGauge,
   heightCm,
@@ -170,6 +184,10 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   onDismissNotice,
   followAlongProgress,
   onFollowAlongProgressChange,
+  onResetFollowProgress,
+  onRestorePreConflictDesign,
+  onExportPreConflictProject,
+  canRestorePreConflictDesign,
 }) => {
   const [rightTab, setRightTab] = useState<'text' | 'chart' | 'dag' | 'follow'>('text');
   const [viewportMode, setViewportMode] = useState<ViewportRenderMode>('yarn');
@@ -177,6 +195,8 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   const [highlightStitchTypes, setHighlightStitchTypes] = useState(false);
   const [auditExpanded, setAuditExpanded] = useState(false);
   const [branchStepsExpanded, setBranchStepsExpanded] = useState(false);
+  const [followGranularity, setFollowGranularity] = useState<FollowAlongGranularity>('stitch');
+  const [focusFollowOpen, setFocusFollowOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const projectInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -190,6 +210,14 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     return computeFollowAlongMetrics(cleanFollowProgress, pattern, notation).viewportFocus;
   }, [rightTab, cleanFollowProgress, pattern, notation]);
 
+  const roundColorInfoMap = useMemo(() => {
+    const map = new Map<number, ReturnType<typeof analyzeRoundColorTransitions>>();
+    for (const rd of pattern.rounds) {
+      map.set(rd.roundNumber, analyzeRoundColorTransitions(pattern, rd.roundNumber));
+    }
+    return map;
+  }, [pattern]);
+
   const handleSelectLoopFrom3D = (loopId: number) => {
     setSelectedLoopId(loopId);
     const targetLoop = pattern.csn.block2_structures.loops.find((l) => l.id === loopId);
@@ -198,7 +226,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       onActiveRoundChange(roundNum);
       if (rightTab === 'follow') {
         onFollowAlongProgressChange(
-          jumpToFollowAlongPosition(cleanFollowProgress, pattern, roundNum, targetLoop.indexInRound),
+          setViewCursor(cleanFollowProgress, pattern, roundNum, targetLoop.indexInRound),
         );
       }
     }
@@ -215,8 +243,18 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       setViewportMode('yarn');
     }
     if (tab === 'follow') {
-      onActiveRoundChange(cleanFollowProgress.currentRound);
+      onActiveRoundChange(cleanFollowProgress.viewCursor?.roundNumber ?? cleanFollowProgress.currentRound);
     }
+  };
+
+  const handleTopFollowButton = () => {
+    const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
+    if (isMobileViewport) {
+      handleSwitchRightTab('follow');
+      setFocusFollowOpen(true);
+      return;
+    }
+    handleSwitchRightTab(rightTab === 'follow' ? 'text' : 'follow');
   };
 
   return (
@@ -307,7 +345,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             <button
               type="button"
               data-testid="enter-follow-along-btn"
-              onClick={() => handleSwitchRightTab(rightTab === 'follow' ? 'text' : 'follow')}
+              onClick={handleTopFollowButton}
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                 rightTab === 'follow'
                   ? 'bg-[#2E4A8F] text-white'
@@ -476,6 +514,60 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                     />
                   ))}
                 </div>
+
+                {/* M4.1 AmiGo Cotangent Heat Method + Multi-Candidate Seed Optimizer */}
+                <div className="pt-2 mt-1 border-t border-[#E2E4EC] flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#3F3F46] whitespace-nowrap">
+                      测地场与起针点
+                    </span>
+                    <div
+                      className="inline-flex p-0.5 bg-[#E8EAF0] rounded-md"
+                      role="group"
+                      aria-label="测地求解模式"
+                    >
+                      <button
+                        type="button"
+                        data-testid="geodesic-mode-axis"
+                        onClick={() => onUseHeatAutoSeedChange(false)}
+                        className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap ${
+                          !useHeatAutoSeed
+                            ? 'bg-white text-[#18181B] shadow-2xs'
+                            : 'text-[#52525B] hover:text-[#18181B]'
+                        }`}
+                      >
+                        高度轴
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="geodesic-mode-heat-auto"
+                        onClick={() => onUseHeatAutoSeedChange(true)}
+                        className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap ${
+                          useHeatAutoSeed
+                            ? 'bg-white text-[#2E4A8F] shadow-2xs'
+                            : 'text-[#52525B] hover:text-[#18181B]'
+                        }`}
+                      >
+                        热传导寻优
+                      </button>
+                    </div>
+                  </div>
+                  {pattern.geodesicOptimization && (() => {
+                    const opt = pattern.geodesicOptimization;
+                    const sel =
+                      opt.candidates.find((c) => c.id === opt.selectedCandidateId) ??
+                      opt.candidates[0];
+                    return (
+                      <div
+                        className="text-[10.5px] text-[#3F4D6B] leading-snug font-mono tabular-nums"
+                        data-testid="geodesic-opt-summary"
+                      >
+                        优选：{opt.selectedCandidateLabel} · 能量 {sel ? sel.totalScore.toFixed(1) : '—'}（
+                        {sel ? sel.splitCount + sel.mergeCount : 0} 处分叉 · {opt.solveTimeMs}ms）
+                      </div>
+                    );
+                  })()}
+                </div>
               </div>
             )}
           </div>
@@ -613,24 +705,30 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
 
         {/* Column 2: Dominant 3D Yarn & Interactive 3D Topology Viewport Anchor */}
         <section className="lg:sticky lg:top-16 flex flex-col min-w-0">
-          <CrochetViewport3D
-            pattern={pattern}
-            pbdSimulation={pbdSimulation}
-            physicsRelaxed={physicsRelaxed}
-            onTogglePhysicsRelaxed={onTogglePhysicsRelaxed}
-            activeRound={activeRound}
-            onActiveRoundChange={onActiveRoundChange}
-            highlightStitchTypes={highlightStitchTypes}
-            onToggleHighlightStitchTypes={() => setHighlightStitchTypes((v) => !v)}
-            viewMode={viewportMode}
-            onViewModeChange={(mode) => {
-              setViewportMode(mode);
-              if (mode === 'topology3d') setRightTab('dag');
-            }}
-            selectedLoopId={selectedLoopId}
-            onSelectLoopId={handleSelectLoopFrom3D}
-            followAlongFocus={followAlongFocus}
-          />
+          {focusFollowOpen ? (
+            <div className="w-full h-[560px] lg:h-[calc(100vh-148px)] lg:min-h-[560px] lg:max-h-[720px] rounded-2xl bg-[#F4F4F0] border border-[#E2E2DC] flex items-center justify-center text-xs text-[#71717A]">
+              正在专注跟钩模式中查看 3D 预览
+            </div>
+          ) : (
+            <CrochetViewport3D
+              pattern={pattern}
+              pbdSimulation={pbdSimulation}
+              physicsRelaxed={physicsRelaxed}
+              onTogglePhysicsRelaxed={onTogglePhysicsRelaxed}
+              activeRound={activeRound}
+              onActiveRoundChange={onActiveRoundChange}
+              highlightStitchTypes={highlightStitchTypes}
+              onToggleHighlightStitchTypes={() => setHighlightStitchTypes((v) => !v)}
+              viewMode={viewportMode}
+              onViewModeChange={(mode) => {
+                setViewportMode(mode);
+                if (mode === 'topology3d') setRightTab('dag');
+              }}
+              selectedLoopId={selectedLoopId}
+              onSelectLoopId={handleSelectLoopFrom3D}
+              followAlongFocus={followAlongFocus}
+            />
+          )}
         </section>
 
         {/* Column 3: Synchronized Pattern Instructions, Circular Chart, Topology & Follow-Along */}
@@ -797,9 +895,11 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               const splitMergeEvents = (pattern.csn.block2_structures.events ?? []).filter(
                 (ev) => ev.kind === 'split' || ev.kind === 'merge',
               );
+              const execPlan = pattern.executionPlan ?? pattern.csn.executionPlan;
+              const cutTransitions = (execPlan?.transitions ?? []).filter((t) => t.requiresYarnCut);
               return (
                 <div
-                  className="rounded-lg bg-[#F5F7FA] border border-[#D8E0EE] px-3 py-2 text-xs text-[#27272A] flex flex-col gap-1"
+                  className="rounded-lg bg-[#F5F7FA] border border-[#D8E0EE] px-3 py-2 text-xs text-[#27272A] flex flex-col gap-1.5"
                   data-testid="reeb-branch-summary"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -838,17 +938,75 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                         );
                       })}
                     </div>
-                    {splitMergeEvents.some((ev) => ev.actionDetail) && (
+                    {(splitMergeEvents.some((ev) => ev.actionDetail) || cutTransitions.length > 0) && (
                       <button
                         type="button"
                         data-testid="branch-steps-toggle"
                         onClick={() => setBranchStepsExpanded((v) => !v)}
                         className="text-[11px] text-[#2E4A8F] hover:underline shrink-0 whitespace-nowrap"
                       >
-                        {branchStepsExpanded ? '收起步骤' : '分叉步骤'}
+                        {branchStepsExpanded ? '收起步骤' : '衔接步骤'}
                       </button>
                     )}
                   </div>
+
+                  {execPlan && execPlan.segments.length > 1 && (
+                    <div
+                      data-testid="execution-plan-summary"
+                      data-segments={execPlan.segments.length}
+                      data-interleaved={execPlan.metrics.interleavedBranchCount}
+                      data-cuts={execPlan.metrics.yarnCutCount}
+                      className="pt-1 border-t border-[#E2E8F2] flex flex-col gap-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
+                        <span className="font-medium text-[#2E4A8F]">连续执行顺序（零交替）</span>
+                        <span className="font-mono text-[#52525B] tabular-nums">
+                          {execPlan.segments.length} 段 · 断线 {execPlan.metrics.yarnCutCount} 次
+                          {execPlan.metrics.reattachCount > 0
+                            ? ` · 接线 ${execPlan.metrics.reattachCount} 次`
+                            : ''}
+                          {execPlan.metrics.maxHeldLiveLoops > 0
+                            ? ` · 暂存 ${execPlan.metrics.maxHeldLiveLoops} 针`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-1 gap-y-1 font-mono text-[11px] text-[#27272A] tabular-nums">
+                        {execPlan.segments.map((seg, idx) => {
+                          const nextTrans = execPlan.transitions.find(
+                            (t) => t.fromSegmentIndex === seg.segmentIndex,
+                          );
+                          return (
+                            <React.Fragment key={`${seg.branchId}-${seg.segmentIndex}`}>
+                              <button
+                                type="button"
+                                onClick={() => onActiveRoundChange(seg.startRound)}
+                                title={seg.summary}
+                                className="px-1.5 py-0.5 rounded bg-white border border-[#D8E0EE] hover:border-[#2E4A8F] text-[#18181B] transition-colors whitespace-nowrap"
+                              >
+                                {seg.branchLabel} R{seg.startRound}–{seg.endRound}
+                              </button>
+                              {idx < execPlan.segments.length - 1 && (
+                                <span
+                                  className={
+                                    nextTrans?.requiresYarnCut
+                                      ? 'text-[#B86B22] font-sans text-[10px] font-medium px-0.5 whitespace-nowrap'
+                                      : 'text-[#71717A] px-0.5'
+                                  }
+                                  title={nextTrans?.instructionCn}
+                                >
+                                  {nextTrans?.requiresYarnCut
+                                    ? nextTrans.holdsLiveLoops
+                                      ? '→ 暂存断线 →'
+                                      : '→ 断线 →'
+                                    : '→'}
+                                </span>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {splitMergeEvents.length > 0 && !branchStepsExpanded && (
                     <div className="text-[11px] text-[#52525B] leading-snug">
@@ -856,8 +1014,16 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                     </div>
                   )}
 
-                  {branchStepsExpanded && splitMergeEvents.length > 0 && (
-                    <div className="pt-1 border-t border-[#D8E0EE] flex flex-col gap-1.5 text-[11px] text-[#3F3F46] leading-snug">
+                  {branchStepsExpanded && (splitMergeEvents.length > 0 || cutTransitions.length > 0) && (
+                    <div className="pt-1 border-t border-[#D8E0EE] flex flex-col gap-1.5 text-[11px] text-[#3F3F46] leading-snug max-h-36 overflow-y-auto pr-1">
+                      {cutTransitions.map((tr) => (
+                        <div key={tr.id}>
+                          <span className="font-mono font-semibold text-[#B86B22] mr-1">
+                            R{tr.beforeRound} 前
+                          </span>
+                          <span>{tr.instructionCn}</span>
+                        </div>
+                      ))}
                       {splitMergeEvents.map((ev, i) => (
                         <div key={`${ev.kind}-${ev.roundNumber}-${i}`}>
                           <span className="font-mono font-semibold text-[#2E4A8F] mr-1">
@@ -885,10 +1051,13 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                 className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F0F0EA] pr-1"
                 data-testid="round-pattern-list"
               >
-                {pattern.rounds.map((rd, idx) => {
+                {pattern.rounds.map((rd) => {
                   const isCurrent = rd.roundNumber === activeRound;
-                  const prevColor = idx > 0 ? pattern.rounds[idx - 1].color : rd.color;
-                  const colorChanged = idx > 0 && rd.color !== prevColor;
+                  const cInfo = roundColorInfoMap.get(rd.roundNumber);
+                  const swatchColor = cInfo?.dominantColor ?? getRoundDominantYarnColor(rd);
+                  const colorChanged = Boolean(
+                    cInfo?.roundStartChange || (cInfo?.intraRoundChanges.length ?? 0) > 0,
+                  );
 
                   return (
                     <button
@@ -903,7 +1072,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                         <div className="flex items-center gap-2">
                           <span
                             className="w-3 h-3 rounded-xs border border-black/15 shrink-0"
-                            style={{ backgroundColor: rd.color }}
+                            style={{ backgroundColor: swatchColor }}
                           />
                           <span className="text-xs font-mono font-semibold text-[#18181B] tabular-nums">
                             R{rd.roundNumber}
@@ -989,6 +1158,14 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               progress={cleanFollowProgress}
               onProgressChange={onFollowAlongProgressChange}
               onSyncActiveRound={onActiveRoundChange}
+              granularity={followGranularity}
+              onGranularityChange={setFollowGranularity}
+              onOpenFocusMode={() => setFocusFollowOpen(true)}
+              onResetProgress={onResetFollowProgress}
+              onRestorePreviousDesign={onRestorePreConflictDesign}
+              onExportOldProject={onExportPreConflictProject}
+              canRestorePreviousDesign={canRestorePreConflictDesign}
+              suppressKeyboardShortcuts={focusFollowOpen}
             />
           ) : (
             <TopologyGraphView
@@ -1011,6 +1188,27 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
           )}
         </section>
       </div>
+
+      {focusFollowOpen && (
+        <FocusFollowAlongView
+          pattern={pattern}
+          pbdSimulation={pbdSimulation}
+          physicsRelaxed={physicsRelaxed}
+          onTogglePhysicsRelaxed={onTogglePhysicsRelaxed}
+          notation={notation}
+          onNotationChange={onNotationChange}
+          progress={cleanFollowProgress}
+          onProgressChange={onFollowAlongProgressChange}
+          granularity={followGranularity}
+          onGranularityChange={setFollowGranularity}
+          onSyncActiveRound={onActiveRoundChange}
+          onClose={() => setFocusFollowOpen(false)}
+          onResetProgress={onResetFollowProgress}
+          onRestorePreviousDesign={onRestorePreConflictDesign}
+          onExportOldProject={onExportPreConflictProject}
+          canRestorePreviousDesign={canRestorePreConflictDesign}
+        />
+      )}
     </div>
   );
 };

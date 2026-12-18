@@ -1,5 +1,7 @@
 import { auditCrochetCraft } from './craftAudit';
 import { compileCrochetProgram, replayAndVerifyCrochetProgram } from './crochetProgram';
+import { buildCrochetExecutionPlan } from './executionPlanner';
+import { analyzeRoundColorTransitions } from './yarnColorAnalysis';
 import type {
   AccentPart,
   CSNContainer,
@@ -1373,6 +1375,10 @@ export function compileCrochetPattern(opts: CompileOptions): CrochetPatternResul
     csn,
   };
 
+  const executionPlan = buildCrochetExecutionPlan(rounds, []);
+  csn.executionPlan = executionPlan;
+  result.executionPlan = executionPlan;
+
   const program = compileCrochetProgram(result);
   const replayVerification = replayAndVerifyCrochetProgram(program, result);
   result.program = program;
@@ -1475,9 +1481,23 @@ export function exportPatternMarkdown(pattern: CrochetPatternResult, std: 'cn' |
     `- **编织方式**: ${foundationLabel} · ${joinLabel}（${pattern.direction === 'bottom-up' ? '自下而上' : '自上而下'}${pattern.staggered ? '，错位加减针' : ''}）`,
     `- **统计**: 共 ${pattern.rounds.length} 圈 / ${pattern.totalStitches} 针 / 约 ${pattern.estimatedYarnMeters} m (${pattern.estimatedYarnGrams} g) / 预计 ${pattern.estimatedMinutes} 分钟`,
     ``,
+  ];
+
+  if (pattern.executionPlan && pattern.executionPlan.segments.length > 1) {
+    const ep = pattern.executionPlan;
+    lines.push(
+      `## 执行规划与断线衔接`,
+      ``,
+      `- **连续执行段**: ${ep.segments.length} 段（零分支交替，单勾线编织） · **断线次数**: ${ep.metrics.yarnCutCount} 次 · **重新接线**: ${ep.metrics.reattachCount} 次${ep.metrics.maxHeldLiveLoops > 0 ? ` · **最大暂存活线圈**: ${ep.metrics.maxHeldLiveLoops} 针` : ''}`,
+      ...ep.segments.map((seg, idx) => `${idx + 1}. ${seg.summary}`),
+      ``,
+    );
+  }
+
+  lines.push(
     `## 逐圈图解 (${std === 'cn' ? '中文符号：X=短针 V=加针 A=减针 T=中长针 F=长针 SL=引拔 BLO=内半针 FLO=外半针' : 'US Notation: sc / inc / dec / hdc / dc / sl st / BLO / FLO'})`,
     ``,
-  ];
+  );
 
   // Index actionable Split/Merge construction steps by roundNumber
   const eventsByRound = new Map<number, string[]>();
@@ -1489,19 +1509,35 @@ export function exportPatternMarkdown(pattern: CrochetPatternResult, std: 'cn' |
     }
   }
 
-  let lastColor = pattern.rounds[0]?.color ?? '';
+  const cutTransitionsByRound = new Map<number, string[]>();
+  for (const tr of pattern.executionPlan?.transitions ?? []) {
+    if (tr.requiresYarnCut) {
+      const list = cutTransitionsByRound.get(tr.beforeRound) ?? [];
+      list.push(std === 'cn' ? tr.instructionCn : tr.instructionUs);
+      cutTransitionsByRound.set(tr.beforeRound, list);
+    }
+  }
+
   for (const rd of pattern.rounds) {
+    const roundCuts = cutTransitionsByRound.get(rd.roundNumber);
+    if (roundCuts) {
+      for (const cue of roundCuts) {
+        lines.push(`> **断线/换段提示（R${rd.roundNumber} 前）**：${cue}`);
+      }
+    }
     const roundEvents = eventsByRound.get(rd.roundNumber);
     if (roundEvents) {
       for (const detail of roundEvents) {
         lines.push(`> **结构节点（R${rd.roundNumber} 前）**：${detail}`);
       }
     }
-    const colorNote = rd.color !== lastColor ? `  <!-- 换色 ${rd.color} -->` : '';
+    const colorTrans = analyzeRoundColorTransitions(pattern, rd.roundNumber);
+    const colorNote = colorTrans.roundStartChange
+      ? `  <!-- 换色 ${colorTrans.roundStartChange.to.toUpperCase()} -->`
+      : '';
     const text = std === 'cn' ? rd.cnText : rd.usText;
     const warn = rd.curvatureWarning ? ' ⚠ 曲率较陡' : '';
     lines.push(`- **R${rd.roundNumber}**: ${text}${warn}${colorNote}`);
-    lastColor = rd.color;
   }
 
   const notes = pattern.accents.map((a) => a.crochetNote).filter(Boolean);
