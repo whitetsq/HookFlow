@@ -424,18 +424,35 @@ export function computeGeodesicHarmonicField(
     }
   }
 
-  // Normalize to [0, 1] and apply 10 gentle umbrella Laplacian passes.
-  // Crucially, ONLY pin seed vertices (Dirichlet=0); free terminal peaks obey natural Neumann
-  // boundary conditions so symmetric protrusions (ears/limbs) stay symmetric and un-eroded.
+  // Normalize to [0, 1] and apply mesh-density-invariant physical-time heat diffusion.
+  // Unlike unweighted combinatorial umbrella smoothing (whose effective physical blur radius grows
+  // proportionally to local triangle size, collapsing coarse flat-bottom triangle fans on dense-wall
+  // meshes), scaling each vertex's relaxation factor by D / meanEdgeLen_i^2 (CFL-clamped <= 0.5)
+  // keeps the physical smoothing scale (~8% of object height) invariant to mesh tessellation density
+  // while preserving strict bilateral symmetry with natural Neumann boundary conditions at all tips.
   const field = new Float64Array(n);
   const pinned = new Uint8Array(n);
+  const vertexLambda = new Float64Array(n);
+  const PHYSICAL_DIFFUSION_SIGMA = 0.115;
+  const SMOOTH_ITERS = 10;
+  const dtPerIter = (PHYSICAL_DIFFUSION_SIGMA * PHYSICAL_DIFFUSION_SIGMA) / SMOOTH_ITERS;
+
   for (let i = 0; i < n; i++) {
     field[i] = dist[i] / maxGeodesic;
-    if (field[i] <= 0.001) pinned[i] = 1;
+    if (field[i] <= 0.001) {
+      pinned[i] = 1;
+    }
+    const nb = mesh.adj[i];
+    if (nb.length > 0) {
+      let edgeSum = 0;
+      for (let k = 0; k < nb.length; k++) edgeSum += nb[k].dist;
+      const meanEdgeLen = edgeSum / nb.length;
+      vertexLambda[i] = Math.min(0.5, dtPerIter / Math.max(meanEdgeLen * meanEdgeLen, 1e-6));
+    }
   }
 
   const scratch = new Float64Array(n);
-  for (let iter = 0; iter < 10; iter++) {
+  for (let iter = 0; iter < SMOOTH_ITERS; iter++) {
     for (let i = 0; i < n; i++) {
       if (pinned[i] || mesh.adj[i].length === 0) {
         scratch[i] = field[i];
@@ -444,7 +461,9 @@ export function computeGeodesicHarmonicField(
       let sum = 0;
       const nb = mesh.adj[i];
       for (let k = 0; k < nb.length; k++) sum += field[nb[k].to];
-      scratch[i] = field[i] * 0.5 + (sum / nb.length) * 0.5;
+      const avg = sum / nb.length;
+      const lam = vertexLambda[i];
+      scratch[i] = field[i] * (1 - lam) + avg * lam;
     }
     field.set(scratch);
   }
@@ -852,7 +871,7 @@ export function solveGeometricReebGraph(
 
   const K = HIGH_RES_ISO_LEVELS;
   const isoStartMin = 0.015;
-  const isoEndMax = openTop ? 0.975 : 0.985;
+  const isoEndMax = openTop && direction === 'bottom-up' ? 0.975 : 0.985;
   const isoStep = (isoEndMax - isoStartMin) / Math.max(1, K - 1);
 
   const nextLoopIdRef = { id: 0 };
@@ -1113,18 +1132,35 @@ export function solveGeometricReebGraph(
     const pIds = Array.from(branchParentsMap.get(bid) ?? []).sort((a, b) => a - b);
     const cIds = Array.from(branchChildrenMap.get(bid) ?? []).sort((a, b) => a - b);
 
-    // M3.2 Open-top vessel rim trimming:
-    // When crocheting an open-top vessel bottom-up on a watertight solid mesh (e.g. a solid cylinder mug),
-    // trim trailing flat top-cap loops whose normals point steeply upward (avgNy > 0.65 near y >= 0.92)
-    // so the vessel finishes cleanly at an open rim instead of crocheting a closed lid over the opening.
+    // M3.2 / M3.2.1 Open-top vessel rim trimming:
+    // When crocheting an open-top vessel bottom-up on a watertight solid mesh (e.g. a solid cylinder or mug),
+    // trim trailing flat top-cap loops whose normals point steeply upward OR that lie flat on the top plane
+    // (y >= 0.985, planar ySpread <= 0.015) while shrinking inward from the rim perimeter.
     if (openTop && direction === 'bottom-up' && cIds.length === 0 && bLoops.length > 5) {
+      let maxUpperPerim = 0;
+      for (const lp of bLoops) {
+        if (lp.centroid.y >= 0.85 && lp.perimeterNorm > maxUpperPerim) {
+          maxUpperPerim = lp.perimeterNorm;
+        }
+      }
       let cutIdx = bLoops.length;
       while (cutIdx > 4) {
         const lp = bLoops[cutIdx - 1];
         let avgNy = 0;
-        for (const pt of lp.points) avgNy += pt.normal.y;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const pt of lp.points) {
+          avgNy += pt.normal.y;
+          if (pt.pos.y < minY) minY = pt.pos.y;
+          if (pt.pos.y > maxY) maxY = pt.pos.y;
+        }
         avgNy /= Math.max(1, lp.points.length);
-        if (lp.centroid.y >= 0.92 && avgNy >= 0.65) {
+        const isNormalTopCap = lp.centroid.y >= 0.92 && avgNy >= 0.65;
+        const isPlanarShrinkingCap =
+          lp.centroid.y >= 0.985 &&
+          maxY - minY <= 0.015 &&
+          lp.perimeterNorm < maxUpperPerim * 0.97;
+        if (isNormalTopCap || isPlanarShrinkingCap) {
           cutIdx--;
         } else {
           break;

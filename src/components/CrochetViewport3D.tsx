@@ -20,7 +20,12 @@ import {
   createMultiPlyYarnBumpTexture,
   createRealisticCrochetStitchGeometry,
 } from '../core/yarnGeometry';
-import type { CrochetPatternResult, PBDSimulationResult, StitchNode } from '../core/types';
+import type {
+  CrochetPatternResult,
+  FollowAlongViewportFocus,
+  PBDSimulationResult,
+  StitchNode,
+} from '../core/types';
 
 export type ViewportRenderMode = 'yarn' | 'topology3d';
 
@@ -37,6 +42,7 @@ interface CrochetViewport3DProps {
   onViewModeChange: (mode: ViewportRenderMode) => void;
   selectedLoopId: number | null;
   onSelectLoopId: (loopId: number) => void;
+  followAlongFocus?: FollowAlongViewportFocus | null;
 }
 
 type CameraPreset = 'iso' | 'front' | 'top';
@@ -226,6 +232,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
   onViewModeChange,
   selectedLoopId,
   onSelectLoopId,
+  followAlongFocus = null,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -248,6 +255,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       mode: ViewportRenderMode,
       selLoopId: number | null,
       sim: PBDSimulationResult | null,
+      followFocus: FollowAlongViewportFocus | null,
     ) => void;
     setCameraPreset: (preset: CameraPreset) => void;
     requestRender: () => void;
@@ -262,6 +270,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
     viewMode,
     selectedLoopId,
     pbdSimulation,
+    followAlongFocus,
   });
   propsRef.current = {
     pattern,
@@ -272,6 +281,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
     viewMode,
     selectedLoopId,
     pbdSimulation,
+    followAlongFocus,
   };
 
   // Mount WebGLRenderer & studio scene once
@@ -413,6 +423,9 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
     const haloMat = new THREE.MeshBasicMaterial({
       color: '#2E4A8F',
     });
+    const parentHaloMat = new THREE.MeshBasicMaterial({
+      color: '#2F7A5E',
+    });
 
     const coreMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -482,7 +495,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       if (!gl || typeof gl.fenceSync !== 'function') {
-        frameId = window.setTimeout(cb, 80);
+        frameId = window.setTimeout(cb, 40);
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -494,7 +507,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
           frameId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 70);
+          frameId = window.setTimeout(cb, 24);
         }
       };
       frameId = window.setTimeout(poll, 5);
@@ -565,8 +578,13 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       dynamicDisposables.length = 0;
     }
 
-    function addSelectedHalo(st: StitchNode, posArr: [number, number, number], radius: number) {
-      const halo = new THREE.Mesh(haloGeo, haloMat);
+    function addSelectedHalo(
+      st: StitchNode,
+      posArr: [number, number, number],
+      radius: number,
+      mat: THREE.Material = haloMat,
+    ) {
+      const halo = new THREE.Mesh(haloGeo, mat);
       _norm.set(st.normal[0], st.normal[1], st.normal[2]).normalize();
       _tan.set(st.tangent[0], st.tangent[1], st.tangent[2]).normalize();
       _binorm.crossVectors(_norm, _tan).normalize();
@@ -575,9 +593,9 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       _rotMat.makeBasis(_tan, _binorm, _norm);
 
       halo.position.set(
-        posArr[0] + _norm.x * 0.025,
-        posArr[1] + _norm.y * 0.025,
-        posArr[2] + _norm.z * 0.025,
+        posArr[0] + _norm.x * 0.028,
+        posArr[1] + _norm.y * 0.028,
+        posArr[2] + _norm.z * 0.028,
       );
       halo.quaternion.setFromRotationMatrix(_rotMat);
       halo.scale.setScalar(radius);
@@ -593,6 +611,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       mode: ViewportRenderMode,
       selLoopId: number | null,
       sim: PBDSimulationResult | null,
+      followFocus: FollowAlongViewportFocus | null,
     ) {
       clearModelGroup();
 
@@ -613,7 +632,10 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       const baseScale =
         (2.2 / Math.max(pat.heightCm, 1)) * pat.gauge.stitchWidthCm * 0.92 * pat.gauge.yarnRadiusScale;
 
-      const selectedStitch = selLoopId !== null ? visibleMap.get(selLoopId) ?? null : null;
+      const effectiveSelectedId = followFocus?.activeStitchId ?? selLoopId;
+      const selectedStitch =
+        effectiveSelectedId !== null ? visibleMap.get(effectiveSelectedId) ?? null : null;
+      const followParentSet = new Set<number>(followFocus?.parentStitchIds ?? []);
       const neighborIds = new Set<number>();
       if (selectedStitch) {
         for (const pid of selectedStitch.parentIds) neighborIds.add(pid);
@@ -866,9 +888,14 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
 
           for (let i = 0; i < allStitches.length; i++) {
             const st = allStitches[i];
-            const isCurrentRound =
-              st.roundIndex === clampedRounds - 1 && clampedRounds < pat.rounds.length;
+            const isActiveRoundStitch = st.roundIndex === clampedRounds - 1;
+            const isCurrentRound = isActiveRoundStitch && clampedRounds < pat.rounds.length;
             const isSel = selectedStitch?.id === st.id;
+            const isFollowParent = followFocus !== null && followParentSet.has(st.id);
+            const isFollowUpcoming =
+              followFocus !== null &&
+              isActiveRoundStitch &&
+              st.indexInRound > followFocus.completedCountInActiveRound;
             const heightFactor =
               st.heightOp === 'slst'
                 ? 0.56
@@ -898,7 +925,15 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
             // Deterministic subtle organic hand-knit jitter (±4.5%)
             const hash = ((st.id * 2654435761) >>> 0) / 4294967295;
             const jitter = 0.955 + hash * 0.09;
-            const activeBoost = isSel ? 1.18 : isCurrentRound ? 1.12 : 1.0;
+            const activeBoost = isSel
+              ? 1.24
+              : isFollowParent
+                ? 1.14
+                : isFollowUpcoming
+                  ? 0.92
+                  : isCurrentRound && !followFocus
+                    ? 1.12
+                    : 1.0;
             // Interlocking width/height calibrated so adjacent braided FLO/BLO arches meet seamlessly
             _scaleVec.set(
               baseScale * 1.14 * jitter * activeBoost,
@@ -934,7 +969,17 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
               else _color.set('#D4D1C8');
             } else {
               _color.set(st.color);
-              if (isCurrentRound) {
+              if (followFocus) {
+                if (isSel) {
+                  _color.lerp(new THREE.Color('#2E4A8F'), 0.58);
+                } else if (isFollowParent) {
+                  _color.lerp(new THREE.Color('#2F7A5E'), 0.42);
+                } else if (isFollowUpcoming) {
+                  _color.lerp(new THREE.Color('#E8E7E1'), 0.68);
+                } else {
+                  _color.offsetHSL(0, 0, (hash - 0.5) * 0.045);
+                }
+              } else if (isCurrentRound) {
                 _color.lerp(new THREE.Color('#2E4A8F'), 0.32);
               } else {
                 // Subtle yarn ply luminance variation
@@ -953,7 +998,15 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
           interactiveStitches = allStitches;
 
           if (selectedStitch) {
-            addSelectedHalo(selectedStitch, getStitchPos(selectedStitch), baseScale * 0.62);
+            addSelectedHalo(selectedStitch, getStitchPos(selectedStitch), baseScale * 0.66, haloMat);
+          }
+          if (followFocus) {
+            for (const pid of followFocus.parentStitchIds) {
+              const pSt = visibleMap.get(pid);
+              if (pSt) {
+                addSelectedHalo(pSt, getStitchPos(pSt), baseScale * 0.56, parentHaloMat);
+              }
+            }
           }
         }
 
@@ -1078,6 +1131,28 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
         }
       }
 
+      // Subtle ghost contour of upcoming unworked rounds during Follow-Along mode for spatial context
+      if (followFocus && !showWire && clampedRounds < pat.rounds.length) {
+        const ghostMat = new THREE.LineBasicMaterial({
+          color: '#8D98AB',
+          transparent: true,
+          opacity: 0.28,
+        });
+        dynamicDisposables.push(ghostMat);
+        for (let rIdx = clampedRounds; rIdx < pat.rounds.length; rIdx++) {
+          const rd = pat.rounds[rIdx];
+          if (rd.stitches.length < 3) continue;
+          const pts = rd.stitches.map(
+            (st) => new THREE.Vector3(st.position[0], st.position[1], st.position[2]),
+          );
+          pts.push(pts[0].clone());
+          const g = new THREE.BufferGeometry().setFromPoints(pts);
+          const loop = new THREE.Line(g, ghostMat);
+          modelGroup.add(loop);
+          dynamicDisposables.push(g);
+        }
+      }
+
       requestRender();
     }
 
@@ -1112,6 +1187,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       p.viewMode,
       p.selectedLoopId,
       p.pbdSimulation,
+      p.followAlongFocus,
     );
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -1146,6 +1222,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       topoNodeMat.dispose();
       haloGeo.dispose();
       haloMat.dispose();
+      parentHaloMat.dispose();
       yarnBump.dispose();
       coreMat.dispose();
       plinthGeo.dispose();
@@ -1164,7 +1241,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
     };
   }, []);
 
-  // Update 3D model when pattern/round/toggles/mode/selection/PBD change without recreating renderer
+  // Update 3D model when pattern/round/toggles/mode/selection/PBD/followAlong change without recreating renderer
   useEffect(() => {
     sceneControllerRef.current?.rebuildModel(
       pattern,
@@ -1175,6 +1252,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       viewMode,
       selectedLoopId,
       pbdSimulation,
+      followAlongFocus,
     );
   }, [
     pattern,
@@ -1185,6 +1263,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
     viewMode,
     selectedLoopId,
     pbdSimulation,
+    followAlongFocus,
   ]);
 
   // Step-by-step playback ("边看边钩"逐圈生长)
@@ -1205,6 +1284,7 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
       data-view-mode={viewMode}
       data-active-round={activeRound}
       data-total-rounds={pattern.rounds.length}
+      data-follow-stitch={followAlongFocus?.activeStitchId ?? ''}
     >
       {/* Dedicated isolated WebGL mount node */}
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
@@ -1228,6 +1308,22 @@ export const CrochetViewport3D: React.FC<CrochetViewport3DProps> = ({
         {currentRoundObj && (
           <div className="text-xs font-mono text-[#2E4A8F] font-medium tabular-nums truncate">
             {currentRoundObj.cnText}
+          </div>
+        )}
+        {followAlongFocus && currentRoundObj && (
+          <div
+            className="mt-1 pt-1 border-t border-[#ECECE6] flex flex-wrap items-center gap-x-2 text-[11px] text-[#3F3F46]"
+            data-testid="viewport-follow-hud"
+          >
+            <span className="font-semibold text-[#2E4A8F]">跟钩定位</span>
+            <span className="font-mono tabular-nums">
+              已完成 {followAlongFocus.completedCountInActiveRound}/{currentRoundObj.stitchCount} 针
+            </span>
+            <span aria-hidden="true" className="text-[#C8C8C0]">·</span>
+            <span className="text-[#2E4A8F]">蓝环当前针</span>
+            {followAlongFocus.parentStitchIds.length > 0 && (
+              <span className="text-[#2F7A5E]">绿环父针位</span>
+            )}
           </div>
         )}
         {viewMode === 'topology3d' && (

@@ -321,6 +321,8 @@ export type CrochetProgramInstruction =
     }
   | {
       op: 'split_branch';
+      bridgeId: string;
+      bridgeRole: 'create' | 'consume_back';
       parentRoundNumber: number;
       parentBranchId: number;
       parentStitchIndices: number[];
@@ -330,8 +332,11 @@ export type CrochetProgramInstruction =
     }
   | {
       op: 'merge_branches';
+      bridgeId: string;
       parentRoundNumbers: number[];
       parentBranchIds: number[];
+      /** Ordered (branchId, 1-based stitchIndex) mapping exact merged stitch sequence around the seam */
+      mergedParentOrder?: Array<{ branchId: number; stitchIndex1: number }>;
       targetBranchId: number;
       targetBranchLabel: string;
       bridgeChains: number;
@@ -372,14 +377,50 @@ export interface CrochetProgram {
   rounds: CrochetRoundProgram[];
 }
 
+export interface ReplayLoop {
+  id: number;
+  roundNumber: number;
+  indexInRound: number;
+  branchId: number;
+  kind: StitchKind;
+  parentIds: number[];
+  heightOp: StitchHeightOp;
+  anchor: StitchAnchor;
+  yarnColor: string;
+  isColorOverride: boolean;
+  createdByOpIndex: number;
+}
+
+export interface ReplayBridge {
+  id: string;
+  kind: 'split' | 'merge';
+  chainCount: number;
+  createdAtRound: number;
+  createdByBranchId: number;
+  consumedByBranchIds: number[];
+  anchorParentRound: number;
+}
+
+export interface ReplayLayerResult {
+  valid: boolean;
+  errors: string[];
+}
+
 export interface CrochetReplayReport {
   valid: boolean;
   errors: string[];
+  /** Layer A: Independent program self-validity (virtual loops, parent consumption, cyclic split order, bridge lifecycle) */
+  selfValidity: ReplayLayerResult;
+  /** Layer B: Reconstructed virtual loops & bridges vs original design (stitch-by-stitch identity, color, height, anchor, parentIds, round count) */
+  designConsistency: ReplayLayerResult;
+  /** Layer C: Independent notation & exported tutorial parser vs replayed program */
+  tutorialConsistency: ReplayLayerResult;
   roundsReplayed: number;
   totalStitchesProduced: number;
   totalParentConsumed: number;
   splitChecksPassed: number;
   mergeChecksPassed: number;
+  bridgesVerified: number;
   openEndBranches: number;
   openEndStitches: number;
   notationConsistencyPassed: boolean;
@@ -540,3 +581,68 @@ export interface AIProfileAnalysis {
   profile: ProfileControlPoint[];
   accents: AccentPart[];
 }
+
+// ============================================================================
+// M3.3: Round-by-Round Follow-Along Companion Types
+// ============================================================================
+
+export interface FollowAlongProgress {
+  /** 1-based round number currently being crocheted */
+  currentRound: number;
+  /** Number of stitches already completed in currentRound (0 .. currentRound.stitchCount) */
+  completedStitchesInRound: number;
+  /** Unique sorted 1-based round numbers marked complete */
+  completedRounds: number[];
+  /** Unique sorted 1-based round numbers whose structural checkpoint was acknowledged */
+  acknowledgedEvents: number[];
+  /** Optional ISO timestamp of the most recent craft update */
+  updatedAt?: string;
+}
+
+export interface FollowAlongStitchGuide {
+  /** 0-based index within the current round */
+  indexInRound: number;
+  /** 1-based stitch number within the current round */
+  stitchNumber: number;
+  /** Global StitchNode ID */
+  stitchId: number;
+  /** Underlying stitch topology kind */
+  kind: StitchKind;
+  /** Stitch height operation */
+  heightOp: StitchHeightOp;
+  /** Loop insertion anchor */
+  anchor: StitchAnchor;
+  /** Actual yarn color hex */
+  yarnColor: string;
+  /** Whether this stitch has an explicit per-stitch color override */
+  isColorOverride: boolean;
+  /** Short symbolic token in selected notation (e.g. "X", "V①", "X(BLO)", "dc") */
+  shortToken: string;
+  /** Clear human-readable instruction for this single stitch */
+  actionLabel: string;
+  /** Detailed cue (e.g. parent anchor hint, inc arm role, color change cue) */
+  detailCue: string;
+  /** Exact parent stitch IDs in the previous round */
+  parentIds: number[];
+  /** 1-based indices within parent round(s) for human reading */
+  parentPositionsLabel: string | null;
+}
+
+export interface FollowAlongStructuralAlert {
+  id: string;
+  kind: 'split' | 'merge' | 'color_change' | 'anchor_round' | 'foundation' | 'joined_turning';
+  severity: 'important' | 'info';
+  title: string;
+  detail: string;
+  requiresAck: boolean;
+}
+
+export interface FollowAlongViewportFocus {
+  /** Global StitchNode ID currently being worked (highlighted with halo) */
+  activeStitchId: number | null;
+  /** Parent StitchNode IDs that the hook inserts into for the active stitch */
+  parentStitchIds: number[];
+  /** Number of completed stitches within activeRound (0..round.stitchCount) */
+  completedCountInActiveRound: number;
+}
+

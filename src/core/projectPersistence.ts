@@ -1,6 +1,7 @@
 import { analyzeMeshForCrochet } from './meshParser';
 import { BENCHMARK_MESHES } from './sampleMeshes';
 import type {
+  FollowAlongProgress,
   GrowthDirection,
   NotationStandard,
   ParsedMeshSummary,
@@ -31,6 +32,8 @@ export interface HookFlowProjectSnapshot {
   carrierOverrides: Record<number, string>;
   stitchOverrides: Record<number, StitchHeightOp>;
   anchorOverrides: Record<number, StitchAnchor>;
+  /** M3.3 Optional round-by-round follow-along craft progress */
+  followAlongProgress?: FollowAlongProgress;
 }
 
 export interface HookFlowProjectFile {
@@ -245,6 +248,36 @@ function sanitizeCarrierOverrides(raw: unknown): Record<number, string> {
   return out;
 }
 
+function sanitizeRawFollowAlongProgress(raw: unknown): FollowAlongProgress | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const currentRound =
+    typeof obj.currentRound === 'number' && Number.isFinite(obj.currentRound) && obj.currentRound >= 1
+      ? Math.round(obj.currentRound)
+      : 1;
+  const completedStitchesInRound =
+    typeof obj.completedStitchesInRound === 'number' &&
+    Number.isFinite(obj.completedStitchesInRound) &&
+    obj.completedStitchesInRound >= 0
+      ? Math.round(obj.completedStitchesInRound)
+      : 0;
+  const sanitizeIntList = (list: unknown): number[] => {
+    if (!Array.isArray(list)) return [];
+    const set = new Set<number>();
+    for (const v of list) {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 1) set.add(v);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  };
+  return {
+    currentRound,
+    completedStitchesInRound,
+    completedRounds: sanitizeIntList(obj.completedRounds),
+    acknowledgedEvents: sanitizeIntList(obj.acknowledgedEvents),
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
+  };
+}
+
 export function serializeProjectFile(state: HookFlowProjectSnapshot): string {
   const payload: HookFlowProjectFile = {
     format: 'hookflow-project',
@@ -312,6 +345,7 @@ export function parseProjectFile(rawJson: string): HookFlowProjectSnapshot {
     carrierOverrides: sanitizeCarrierOverrides(st.carrierOverrides),
     stitchOverrides: sanitizeStitchOverrides(st.stitchOverrides),
     anchorOverrides: sanitizeAnchorOverrides(st.anchorOverrides),
+    followAlongProgress: sanitizeRawFollowAlongProgress(st.followAlongProgress),
   };
 }
 

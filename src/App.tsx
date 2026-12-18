@@ -13,6 +13,7 @@ import {
   migrateOverridesByLocator,
   profileToCrossSections,
 } from './core/crochetEngine';
+import { createInitialFollowAlongProgress } from './core/followAlongEngine';
 import { compileMeshGeodesicReeb } from './core/geodesicReebEngine';
 import { analyzeMeshForCrochet, parseObjTriangles, parseStlTriangles } from './core/meshParser';
 import { relaxCrochetPatternPBD } from './core/pbdPhysics';
@@ -31,6 +32,7 @@ import { BUILTIN_TAPESTRY_MOTIFS } from './core/tapestryEngine';
 import type {
   AIProfileAnalysis,
   CraftAuditIssue,
+  FollowAlongProgress,
   GrowthDirection,
   NotationStandard,
   ParsedMeshSummary,
@@ -83,6 +85,7 @@ function getDefaultSnapshot(): HookFlowProjectSnapshot {
     carrierOverrides: {},
     stitchOverrides: {},
     anchorOverrides: {},
+    followAlongProgress: createInitialFollowAlongProgress(),
   };
 }
 
@@ -108,6 +111,13 @@ function cloneSnapshot(s: HookFlowProjectSnapshot): HookFlowProjectSnapshot {
     carrierOverrides: { ...s.carrierOverrides },
     stitchOverrides: { ...s.stitchOverrides },
     anchorOverrides: { ...(s.anchorOverrides ?? {}) },
+    followAlongProgress: s.followAlongProgress
+      ? {
+          ...s.followAlongProgress,
+          completedRounds: [...s.followAlongProgress.completedRounds],
+          acknowledgedEvents: [...s.followAlongProgress.acknowledgedEvents],
+        }
+      : undefined,
   };
 }
 
@@ -197,6 +207,9 @@ export default function App() {
   const [anchorOverrides, setAnchorOverrides] = useState<Record<number, StitchAnchor>>(
     initialBootstrap.snap.anchorOverrides ?? {},
   );
+  const [followAlongProgress, setFollowAlongProgress] = useState<FollowAlongProgress>(
+    () => initialBootstrap.snap.followAlongProgress ?? createInitialFollowAlongProgress(),
+  );
   const [physicsRelaxed, setPhysicsRelaxed] = useState<boolean>(false);
   const [selectedBenchmarkId, setSelectedBenchmarkId] = useState<string | null>(
     initialBootstrap.snap.selectedBenchmarkId,
@@ -247,6 +260,7 @@ export default function App() {
       carrierOverrides,
       stitchOverrides,
       anchorOverrides,
+      followAlongProgress,
     }),
     [
       sourceKind,
@@ -267,6 +281,7 @@ export default function App() {
       carrierOverrides,
       stitchOverrides,
       anchorOverrides,
+      followAlongProgress,
     ],
   );
 
@@ -315,6 +330,7 @@ export default function App() {
     setCarrierOverrides(clean.carrierOverrides);
     setStitchOverrides(clean.stitchOverrides);
     setAnchorOverrides(clean.anchorOverrides ?? {});
+    setFollowAlongProgress(clean.followAlongProgress ?? createInitialFollowAlongProgress());
   }, []);
 
   const handleUndo = useCallback(() => {
@@ -478,6 +494,7 @@ export default function App() {
     setOpenTop(Boolean(preset.openTop));
     setMeshError(null);
     resetOverridesWithNotice('切换模型');
+    setFollowAlongProgress(createInitialFollowAlongProgress());
     setActiveRound(999);
   };
 
@@ -496,6 +513,7 @@ export default function App() {
         setSourceKind('mesh');
         setSelectedBenchmarkId(null);
         resetOverridesWithNotice('导入网格');
+        setFollowAlongProgress(createInitialFollowAlongProgress());
         setActiveRound(999);
       } else if (lower.endsWith('.stl')) {
         const buffer = await file.arrayBuffer();
@@ -508,6 +526,7 @@ export default function App() {
         setSourceKind('mesh');
         setSelectedBenchmarkId(null);
         resetOverridesWithNotice('导入网格');
+        setFollowAlongProgress(createInitialFollowAlongProgress());
         setActiveRound(999);
       } else {
         setMeshError('暂仅支持 .obj 或 .stl 三角网格文件。');
@@ -536,6 +555,7 @@ export default function App() {
     setSourceKind('mesh');
     setSelectedBenchmarkId(bm.id);
     resetOverridesWithNotice('切换 3D 模型');
+    setFollowAlongProgress(createInitialFollowAlongProgress());
     setActiveRound(999);
   };
 
@@ -560,6 +580,7 @@ export default function App() {
     setSourceKind('mesh');
     setSelectedBenchmarkId(null);
     resetOverridesWithNotice('加载示例网格');
+    setFollowAlongProgress(createInitialFollowAlongProgress());
     setActiveRound(999);
   };
 
@@ -572,6 +593,7 @@ export default function App() {
     setHeightCm(analysis.heightCm);
     setOpenTop(analysis.openTop);
     resetOverridesWithNotice();
+    setFollowAlongProgress(createInitialFollowAlongProgress());
     setActiveRound(999);
     setActiveTab('studio3d');
   };
@@ -943,6 +965,8 @@ export default function App() {
             }}
             workspaceNotice={workspaceNotice}
             onDismissNotice={() => setWorkspaceNotice(null)}
+            followAlongProgress={followAlongProgress}
+            onFollowAlongProgressChange={setFollowAlongProgress}
           />
         )}
 

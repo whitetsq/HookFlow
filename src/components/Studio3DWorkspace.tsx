@@ -1,8 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Box,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   FileUp,
@@ -10,6 +11,7 @@ import {
   GitBranch,
   Layers,
   ListOrdered,
+  PlayCircle,
   Redo2,
   Save,
   Undo2,
@@ -18,13 +20,20 @@ import {
 } from 'lucide-react';
 import { CircularSymbolChart } from './CircularSymbolChart';
 import { CrochetViewport3D, type ViewportRenderMode } from './CrochetViewport3D';
+import { FollowAlongPanel } from './FollowAlongPanel';
 import { SilhouetteEditor } from './SilhouetteEditor';
 import { TopologyGraphView } from './TopologyGraphView';
+import {
+  computeFollowAlongMetrics,
+  jumpToFollowAlongPosition,
+  sanitizeFollowAlongProgress,
+} from '../core/followAlongEngine';
 import { PRESET_MODELS, YARN_GAUGES } from '../core/presets';
 import { BENCHMARK_MESHES } from '../core/sampleMeshes';
 import type {
   CraftAuditIssue,
   CrochetPatternResult,
+  FollowAlongProgress,
   GrowthDirection,
   NotationStandard,
   ParsedMeshSummary,
@@ -93,6 +102,8 @@ interface Studio3DWorkspaceProps {
     canUndoAction?: boolean;
   } | null;
   onDismissNotice: () => void;
+  followAlongProgress: FollowAlongProgress;
+  onFollowAlongProgressChange: (next: FollowAlongProgress) => void;
 }
 
 const MESH_YARN_COLORS = [
@@ -157,8 +168,10 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   onOpenProjectFile,
   workspaceNotice,
   onDismissNotice,
+  followAlongProgress,
+  onFollowAlongProgressChange,
 }) => {
-  const [rightTab, setRightTab] = useState<'text' | 'chart' | 'dag'>('text');
+  const [rightTab, setRightTab] = useState<'text' | 'chart' | 'dag' | 'follow'>('text');
   const [viewportMode, setViewportMode] = useState<ViewportRenderMode>('yarn');
   const [selectedLoopId, setSelectedLoopId] = useState<number | null>(null);
   const [highlightStitchTypes, setHighlightStitchTypes] = useState(false);
@@ -167,23 +180,42 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const projectInputRef = useRef<HTMLInputElement | null>(null);
 
+  const cleanFollowProgress = useMemo(
+    () => sanitizeFollowAlongProgress(followAlongProgress, pattern),
+    [followAlongProgress, pattern],
+  );
+
+  const followAlongFocus = useMemo(() => {
+    if (rightTab !== 'follow') return null;
+    return computeFollowAlongMetrics(cleanFollowProgress, pattern, notation).viewportFocus;
+  }, [rightTab, cleanFollowProgress, pattern, notation]);
+
   const handleSelectLoopFrom3D = (loopId: number) => {
     setSelectedLoopId(loopId);
     const targetLoop = pattern.csn.block2_structures.loops.find((l) => l.id === loopId);
     if (targetLoop) {
-      onActiveRoundChange(targetLoop.roundIndex + 1);
+      const roundNum = targetLoop.roundIndex + 1;
+      onActiveRoundChange(roundNum);
+      if (rightTab === 'follow') {
+        onFollowAlongProgressChange(
+          jumpToFollowAlongPosition(cleanFollowProgress, pattern, roundNum, targetLoop.indexInRound),
+        );
+      }
     }
     if (viewportMode === 'topology3d') {
       setRightTab('dag');
     }
   };
 
-  const handleSwitchRightTab = (tab: 'text' | 'chart' | 'dag') => {
+  const handleSwitchRightTab = (tab: 'text' | 'chart' | 'dag' | 'follow') => {
     setRightTab(tab);
     if (tab === 'dag') {
       setViewportMode('topology3d');
     } else if (viewportMode === 'topology3d') {
       setViewportMode('yarn');
+    }
+    if (tab === 'follow') {
+      onActiveRoundChange(cleanFollowProgress.currentRound);
     }
   };
 
@@ -271,6 +303,19 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             >
               <Save className="w-3.5 h-3.5" />
               <span>保存工程</span>
+            </button>
+            <button
+              type="button"
+              data-testid="enter-follow-along-btn"
+              onClick={() => handleSwitchRightTab(rightTab === 'follow' ? 'text' : 'follow')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                rightTab === 'follow'
+                  ? 'bg-[#2E4A8F] text-white'
+                  : 'bg-[#EEF1F8] text-[#2E4A8F] hover:bg-[#E1E7F4]'
+              }`}
+            >
+              <PlayCircle className="w-3.5 h-3.5" />
+              <span>{rightTab === 'follow' ? `跟钩中 R${cleanFollowProgress.currentRound}` : '开始跟钩'}</span>
             </button>
           </div>
         </div>
@@ -584,10 +629,11 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             }}
             selectedLoopId={selectedLoopId}
             onSelectLoopId={handleSelectLoopFrom3D}
+            followAlongFocus={followAlongFocus}
           />
         </section>
 
-        {/* Column 3: Synchronized Pattern Instructions & Circular Symbol Chart */}
+        {/* Column 3: Synchronized Pattern Instructions, Circular Chart, Topology & Follow-Along */}
         <section className="bg-white border border-[#E2E2DC] rounded-xl p-4 flex flex-col gap-3.5 lg:h-[calc(100vh-148px)] lg:min-h-[560px] lg:max-h-[720px] min-w-0">
           {/* Output View Tabs + CN/US Notation Switch */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#ECECE6]">
@@ -595,32 +641,43 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => handleSwitchRightTab('text')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                   rightTab === 'text' ? 'bg-white text-[#18181B] shadow-2xs' : 'text-[#52525B]'
                 }`}
               >
                 <ListOrdered className="w-3.5 h-3.5" />
-                <span>文字图解</span>
+                <span>图解</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSwitchRightTab('chart')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                   rightTab === 'chart' ? 'bg-white text-[#18181B] shadow-2xs' : 'text-[#52525B]'
                 }`}
               >
                 <Layers className="w-3.5 h-3.5" />
-                <span>符号图</span>
+                <span>符号</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSwitchRightTab('dag')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                   rightTab === 'dag' ? 'bg-white text-[#18181B] shadow-2xs' : 'text-[#52525B]'
                 }`}
               >
                 <GitBranch className="w-3.5 h-3.5" />
-                <span>针目拓扑</span>
+                <span>拓扑</span>
+              </button>
+              <button
+                type="button"
+                data-testid="tab-follow-along"
+                onClick={() => handleSwitchRightTab('follow')}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  rightTab === 'follow' ? 'bg-white text-[#2E4A8F] shadow-2xs' : 'text-[#52525B]'
+                }`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                <span>跟钩</span>
               </button>
             </div>
 
@@ -633,7 +690,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                     notation === 'cn' ? 'bg-white text-[#18181B] shadow-2xs' : 'text-[#52525B]'
                   }`}
                 >
-                  中文 X/V/A
+                  中文
                 </button>
                 <button
                   type="button"
@@ -648,8 +705,8 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             )}
           </div>
 
-          {/* L4 Collapsible Craft Audit Bar */}
-          {(() => {
+          {/* L4 Collapsible Craft Audit Bar (hidden in focused Follow-Along mode to maximize counter workspace) */}
+          {rightTab !== 'follow' && (() => {
             const audit = pattern.craftAudit;
             const issues = audit?.issues ?? [];
             const hasWarnings = issues.some((i) => i.severity === 'warning');
@@ -734,7 +791,8 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             );
           })()}
 
-          {pattern.csn.block2_structures.branches &&
+          {rightTab !== 'follow' &&
+            pattern.csn.block2_structures.branches &&
             pattern.csn.block2_structures.branches.length > 1 && (() => {
               const splitMergeEvents = (pattern.csn.block2_structures.events ?? []).filter(
                 (ev) => ev.kind === 'split' || ev.kind === 'merge',
@@ -922,6 +980,15 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                 setSelectedLoopId(loopId);
                 onActiveRoundChange(roundNumber);
               }}
+            />
+          ) : rightTab === 'follow' ? (
+            <FollowAlongPanel
+              pattern={pattern}
+              notation={notation}
+              onNotationChange={onNotationChange}
+              progress={cleanFollowProgress}
+              onProgressChange={onFollowAlongProgressChange}
+              onSyncActiveRound={onActiveRoundChange}
             />
           ) : (
             <TopologyGraphView
